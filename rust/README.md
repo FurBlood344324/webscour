@@ -5,12 +5,14 @@ a local SearXNG first, then the scrapers, plus a free API for each shape of answ
 paper, a repository, a story, a feed). No API key, no account, no log. The crate is `webscour`,
 the binary is `wsc`, and the direct dependency list is four crates.
 
-`web` asks a **local** SearXNG (`127.0.0.1:8888`, `WEBSEARCH_SEARXNG` overrides) and falls back, in
-order, to `lite.duckduckgo.com`, `html.duckduckgo.com` and Bing. The first backend that answers ends
-the chain, and the fallback is reported on stderr rather than hidden. Everything else is a
-structured API that answers JSON: `github`, `so`, `hn`, `arxiv`, `discourse:<base>`,
-`rss:<feed-url>`, `wikipedia`, `openalex`, `crossref`, `arxiv-api`, `europepmc`, `pubmed`, `pypi`,
-`npm`, `crates`, `devto`, `wayback`, `googlenews`, `bbc`.
+`web` asks a **local** SearXNG (`127.0.0.1:8888`, `WEBSEARCH_SEARXNG` overrides) and merges, in
+order, `lite.duckduckgo.com`, `html.duckduckgo.com` and Bing when the answer is thin. Lost backends
+are reported on stderr rather than hidden. Two parallel zero-credit bundles fuse structured sources
+with `std::thread::scope`: `research` (`arxiv`, `openalex`, `crossref`, `github` repos) and `code`
+(`github` repos, `so`, `hn`). Every single structured API is also reachable directly: `github`,
+`so`, `hn`, `arxiv`, `discourse:<base>`, `rss:<feed-url>`, `wikipedia`, `openalex`, `crossref`,
+`arxiv-api`, `europepmc`, `pubmed`, `pypi`, `npm`, `crates`, `devto`, `wayback`, `googlenews`,
+`bbc`.
 
 The row shape, the clip lengths and the `--json` bytes are the contract: title, url, snippet,
 engines, published. The page verbs (`fetch`, `pdf`, `map`, `crawl`) are not here; they live in
@@ -116,8 +118,8 @@ contract. No `tokio`, no `reqwest`: a runtime and a TLS stack for a handful of s
 ## Tests
 
 ```
-cargo test              # 57 tests: pure parsers + the fixture suite (offline)
-wsc --self-test         # 35 checks, compiled in, so a built binary proves itself
+cargo test              # 116 tests: pure parsers, ranking, fusion + fixture suite (offline)
+wsc --self-test         # 47 checks, compiled in, so a built binary proves itself
 ```
 
 Fixtures live in `tests/fixtures/` and are the payload shapes the live endpoints returned.
@@ -125,8 +127,8 @@ Fixtures live in `tests/fixtures/` and are the payload shapes the live endpoints
 a fixture cannot drift into passing only one of the two paths.
 
 The eval is a release-time measurement, not a gate. It runs 40 labelled queries and prints hit at 3,
-success rate and median latency: 26/40 hit at 3 (65 %), 100 % answered, median 1.02 s. That is one
-machine on one day, not a promise.
+success rate and median latency: 32/40 hit at 3 (80 %), 100 % answered, median 0.73 s, 0 % bare
+roots, 0 % foreign-script noise. That is one machine on one day, not a promise.
 
 ## Out of scope
 

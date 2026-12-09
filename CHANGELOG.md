@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-09
+
+Search coverage, noise suppression, and zero-credit parallel multi-source fusion over the same
+four dependencies and output contract.
+
+### Added
+
+- `--source research`: parallel zero-credit fusion across `arxiv`, `openalex`, `crossref` and
+  `github` repositories via `std::thread::scope`, with arXiv version/route (`/abs/`, `/pdf/`,
+  `/html/`, `10.48550/arXiv.*`) and DOI (`doi.org` / `dx.doi.org`) deduplication and provenance
+  union (`[arxiv,openalex,crossref]`).
+- `--source code`: parallel zero-credit fusion across `github` repositories, `so` and `hn`,
+  ranked by the same coverage and host-diversity pass. Both bundles fail open per source.
+
+### Changed
+
+- Ranking upgraded to an additive hybrid score: lexical term coverage (`2 * strong + weak`,
+  single-pass deduplicated query terms keeping 3-char technical tokens like `aws`, `sql`, `c++`,
+  with 5-char stem matching for 6+ char words), coverage-gated documentation evidence (single-term
+  matches capped so a homepage or install page never outranks the topic page), exact project-host
+  signal (`sqlite.org`, `docs.docker.com`, `git-scm.com` over SEO compound domains), capped phrase
+  tiebreak, and comparison-intent damping preserved.
+- URL canonicalization and dedupe: normalizes scheme, `www.`, default ports, tracking parameters
+  (`utm_*`, `fbclid`, `gclid`, `mc_*`, `ref_src`), scroll-to-text `#:~:text=` tails, and Stack
+  Exchange `/questions/<id>` vs `/q/<id>` links while keeping normal `#anchor` fragments in output
+  URLs; surviving rows keep the union of `engines` provenance.
+- Version and locale documentation clones (`/en/6.1/`, `/en/6.0/`, `/ko/6.1/`) collapse to the
+  query-matching locale and newest version while keeping root-level numbered pages distinct.
+- Bare-root homepage suppression and Latin-vs-non-Latin script mismatch demotion (inert on Turkish
+  diacritics and non-Latin queries), plus per-host diversity (`DIVERSITY_PER_HOST = 2`) in the
+  primary tier.
+- Thin SearXNG answers (fewer than `limit.min(3)` rows or clean rows) now merge the scraper
+  fallback draw (`merge_draws` + `refine`) instead of discarding SearXNG rows.
+
+### Measured
+
+- 40 labelled queries, hit at 3, against the cleaned local SearXNG set (2026-12-09): 32/40 (80 %),
+  40/40 answered (100 %), median 0.73 s, 0/120 bare-root rows (0 %), 0/120 foreign-script rows
+  (0 %), 2.27 average distinct hosts in top 3.
+- Offline suite: 85 lib + 9 bin + 22 fixture tests (116 total), 47 compiled-in `--self-test`
+  checks, clippy clean (`-D warnings`).
+
 ## 0.2.1 - 2026-11-20
 
 Search quality over the same contract: no flag, format or exit code changed.
