@@ -512,3 +512,92 @@ fn a_fused_fixture_bundle_names_every_source_it_used() {
         );
     }
 }
+
+// ---------------------------------------------------------------- ranking precision (v05)
+
+/// The rows of one draw in `rank_v05.json`, the payload `--self-test` embeds as well.
+fn rows_of(draw: &Value) -> Vec<Row> {
+    draw.as_array()
+        .expect("a draw is an array")
+        .iter()
+        .map(|v| {
+            let engines = v["engines"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|e| e.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            Row::raw(
+                v["title"].as_str().expect("a row has a title"),
+                v["url"].as_str().expect("a row has a url"),
+                v["snippet"].as_str().unwrap_or(""),
+            )
+            .with_engines(engines)
+        })
+        .collect()
+}
+
+#[test]
+fn the_v05_clone_draw_collapses_to_one_row_with_every_engine() {
+    let doc = json("rank_v05.json");
+    let query = doc["clone_query"].as_str().expect("a query");
+    let got = util::refine(query, rows_of(&doc["clone_draw"]), 8);
+    assert_eq!(got.len(), 1, "four spellings of one page are one row");
+    assert_eq!(
+        got[0].url, "https://docs.djangoproject.com/en/5.2/topics/migrations/",
+        "the released page wins over the older one and over the dev tree"
+    );
+    assert_eq!(
+        got[0].engines,
+        vec!["brave", "bing", "duckduckgo", "mojeek"],
+        "the provenance of every clone is kept"
+    );
+}
+
+#[test]
+fn the_v05_pair_table_says_which_spellings_are_one_page() {
+    let doc = json("rank_v05.json");
+    let pairs = doc["clone_pairs"].as_array().expect("a pair table");
+    assert!(pairs.len() >= 24, "the table is the rule list");
+    for pair in pairs {
+        let a = pair["a"].as_str().expect("a side");
+        let b = pair["b"].as_str().expect("b side");
+        let want_rows = pair["rows"].as_u64().unwrap_or(1) as usize;
+        let got = util::collapse_clones("guide", vec![Row::raw("a", a, ""), Row::raw("b", b, "")]);
+        assert_eq!(got.len(), want_rows, "{} vs {}", a, b);
+        if let Some(win) = pair["win"].as_str() {
+            let kept = if win == "b" { b } else { a };
+            assert_eq!(got[0].url, kept, "the wrong side won: {} vs {}", a, b);
+        }
+    }
+}
+
+#[test]
+fn the_v05_consensus_draw_rewards_the_page_four_engines_agree_on() {
+    let doc = json("rank_v05.json");
+    let query = doc["consensus_query"].as_str().expect("a query");
+    let draw = rows_of(&doc["consensus_draw"]);
+    let lone = draw[0].clone().with_engines(vec!["brave".into()]);
+    let two = draw[0]
+        .clone()
+        .with_engines(vec!["brave".into(), "bing".into()]);
+    let base = util::row_score(query, &lone);
+    assert_eq!(util::row_score(query, &two), base + 1, "two engines agree");
+    assert_eq!(util::row_score(query, &draw[0]), base + 2, "four engines cap at two");
+    let got = util::rank(query, draw);
+    assert_eq!(got[0].url, "https://git-scm.com/docs/git-worktree");
+}
+
+#[test]
+fn the_v05_mirror_draw_keeps_the_english_page_first() {
+    let doc = json("rank_v05.json");
+    let query = doc["mirror_query"].as_str().expect("a query");
+    let draw = rows_of(&doc["mirror_draw"]);
+    assert_eq!(draw.len(), 2);
+    assert_eq!(
+        util::row_score(query, &draw[0]),
+        util::row_score(query, &draw[1]) - 2,
+        "the country mirror is two points down on a plain English query"
+    );
+    let got = util::rank(query, draw);
+    assert_eq!(got.len(), 2, "the mirror is demoted, never dropped");
+    assert_eq!(got[0].url, "https://docs.example.org/guide/autovacuum");
+}

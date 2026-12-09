@@ -1,0 +1,205 @@
+{
+  "clone_query": "django migrations squash",
+  "clone_draw": [
+    {
+      "title": "Migrations | Django documentation",
+      "url": "https://docs.djangoproject.com/en/5.2/topics/migrations/",
+      "snippet": "Squash migrations with squashmigrations.",
+      "engines": ["brave", "bing", "duckduckgo"]
+    },
+    {
+      "title": "Migrations | Django documentation",
+      "url": "https://docs.djangoproject.com/en/4.2/topics/migrations/index.html",
+      "snippet": "Squash migrations with squashmigrations.",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Migrationen | Django Dokumentation",
+      "url": "https://docs.djangoproject.com/de/5.2/topics/migrations/",
+      "snippet": "Migrationen zusammenfassen",
+      "engines": ["bing"]
+    },
+    {
+      "title": "Migrations (development)",
+      "url": "https://docs.djangoproject.com/en/dev/topics/migrations/",
+      "snippet": "Squash migrations with squashmigrations.",
+      "engines": ["mojeek"]
+    }
+  ],
+  "clone_pairs": [
+    {
+      "a": "https://docs.example.org/guide/x/index.html",
+      "b": "https://docs.example.org/guide/x/",
+      "rows": 1
+    },
+    {
+      "a": "https://www.postgresql.org/docs/current/gin.html",
+      "b": "https://www.postgresql.org/docs/current/GIN.html",
+      "rows": 1
+    },
+    {
+      "a": "https://docs.opencv.org/4.x/d8/dfe/classVideoCapture.html",
+      "b": "https://docs.opencv.org/9.0.x/d8/dfe/classVideoCapture.html",
+      "rows": 1,
+      "win": "b"
+    },
+    {
+      "a": "https://docs.example.org/master/guide/x.html",
+      "b": "https://example.org/stable/guide/x.html",
+      "rows": 1,
+      "win": "b"
+    },
+    {
+      "a": "https://docs.example.org/guide/x.html",
+      "b": "https://docs.example.org/6.1/guide/x.html",
+      "rows": 1,
+      "win": "a"
+    },
+    {
+      "a": "https://numpy.org/doc/stable/reference/generated/numpy.array.html",
+      "b": "https://numpy.org/devdocs/reference/generated/numpy.array.html",
+      "rows": 1,
+      "win": "a"
+    },
+    {
+      "a": "https://pandas.pydata.org/pandas-docs/dev/reference/api/pandas.DataFrame.html",
+      "b": "https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.html",
+      "rows": 1,
+      "win": "b"
+    },
+    {
+      "a": "https://docs.ansible.com/projects/ansible/latest/playbook_guide/index.html",
+      "b": "https://docs.ansible.com/projects/ansible/15/playbook_guide/index.html",
+      "rows": 1,
+      "win": "a"
+    },
+    {
+      "a": "https://docs.rs/serde",
+      "b": "https://docs.rs/serde/latest/serde/",
+      "rows": 1,
+      "win": "b"
+    },
+    {
+      "a": "https://docs.rs/serde",
+      "b": "https://docs.rs/serde/latest/serde/macro.derive.html",
+      "rows": 2
+    },
+    {
+      "a": "https://docs.rs/serde/latest/serde/macro.derive.html",
+      "b": "https://docs.rs/serde/latest/serde/src/serde/lib.rs.html",
+      "rows": 2
+    },
+    {
+      "a": "https://pytest.org/en/stable/how-to/parametrize.html",
+      "b": "https://docs.pytest.org/en/stable/how-to/parametrize.html",
+      "rows": 1,
+      "win": "b"
+    },
+    {
+      "a": "https://pytest.org/en/7.4.x/how-to/parametrize.html",
+      "b": "https://docs.pytest.org/en/stable/how-to/parametrize.html",
+      "rows": 1,
+      "win": "b"
+    },
+    {
+      "a": "https://docs.example.org/en/stable/guide/x.html",
+      "b": "https://example.net/en/stable/guide/x.html",
+      "rows": 2
+    },
+    {
+      "a": "https://xkcd.com/327/",
+      "b": "https://xkcd.com/927/",
+      "rows": 2
+    },
+    {
+      "a": "https://docs.example.org/",
+      "b": "https://docs.example.org/en/6.1/",
+      "rows": 2
+    },
+    {
+      "a": "https://docs.example.org/docs/guide/x.html",
+      "b": "https://docs.example.org/guide/x.html",
+      "rows": 2
+    },
+    {
+      "a": "https://docs.example.org/guide/x.html",
+      "b": "https://docs.example.org/guide/x",
+      "rows": 2
+    },
+    {
+      "a": "https://dev.mysql.com/doc/refman/8.0/en/select.html",
+      "b": "https://dev.mysql.com/doc/refman/5.7/en/select.html",
+      "rows": 1,
+      "win": "a"
+    },
+    {
+      "a": "https://prometheus.io/docs/prometheus/latest/querying/basics/",
+      "b": "https://prometheus.io/docs/prometheus/2.45/querying/basics/",
+      "rows": 1,
+      "win": "a"
+    },
+    {
+      "a": "https://docs.aws.amazon.com/cli/latest/reference/s3/",
+      "b": "https://docs.aws.amazon.com/cli/v1/reference/s3/",
+      "rows": 1,
+      "win": "a"
+    },
+    {
+      "a": "https://docs.npmjs.com/cli/v10/commands/npm-install",
+      "b": "https://docs.npmjs.com/cli/v9/commands/npm-install",
+      "rows": 1,
+      "win": "a"
+    },
+    {
+      "a": "https://docs.spring.io/spring-boot/docs/current/reference/html/actuator.html",
+      "b": "https://docs.spring.io/spring-boot/docs/3.2.x/reference/html/actuator.html",
+      "rows": 1,
+      "win": "a"
+    },
+    {
+      "a": "https://docs.example.org/docs/2024/05/post.html",
+      "b": "https://docs.example.org/docs/2024/06/post.html",
+      "rows": 2
+    },
+    {
+      "a": "https://stackoverflow.com/questions/123/how-to-install-python",
+      "b": "https://stackoverflow.com/questions/456/how-to-install-python",
+      "rows": 2
+    },
+    {
+      "a": "https://github.com/owner/repo/tree/main/src",
+      "b": "https://github.com/owner/repo/tree/2.0/src",
+      "rows": 2
+    }
+  ],
+  "consensus_query": "git worktree remove",
+  "consensus_draw": [
+    {
+      "title": "git-worktree",
+      "url": "https://git-scm.com/docs/git-worktree",
+      "snippet": "Manage multiple working trees attached to the same repository.",
+      "engines": ["brave", "bing", "duckduckgo", "mojeek"]
+    },
+    {
+      "title": "git worktree remove notes",
+      "url": "https://blog.example.net/git-worktree-remove",
+      "snippet": "Removing a linked worktree by hand.",
+      "engines": ["brave"]
+    }
+  ],
+  "mirror_query": "postgres autovacuum tuning",
+  "mirror_draw": [
+    {
+      "title": "Tuning autovacuum",
+      "url": "https://docs.example.fr/guide/autovacuum",
+      "snippet": "postgres autovacuum tuning notes",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Tuning autovacuum",
+      "url": "https://docs.example.org/guide/autovacuum",
+      "snippet": "postgres autovacuum tuning notes",
+      "engines": ["mojeek"]
+    }
+  ]
+}

@@ -42,6 +42,7 @@ pub const FIX_ARCHWIKI: &str = include_str!("../tests/fixtures/archwiki.json");
 pub const FIX_HF: &str = include_str!("../tests/fixtures/hf.json");
 pub const FIX_MWMBL: &str = include_str!("../tests/fixtures/mwmbl.json");
 pub const FIX_PURILI: &str = include_str!("../tests/fixtures/purili.json");
+pub const FIX_RANK: &str = include_str!("../tests/fixtures/rank_v05.json");
 
 fn json(text: &str) -> serde_json::Value {
     serde_json::from_str(text).expect("fixture is valid JSON")
@@ -66,6 +67,9 @@ fn checks() -> Vec<Check> {
         ("rank order", rank_order),
         ("coverage gate", coverage_gate),
         ("clone collapse", clone_collapse),
+        ("clone rules", clone_rules),
+        ("consensus bonus", consensus_bonus),
+        ("mirror demotion", mirror_demotion),
         ("bare root", bare_root),
         ("script mismatch", script_noise),
         ("host diversity", host_diversity),
@@ -225,6 +229,106 @@ fn clone_collapse() -> Result<(), String> {
         ],
     );
     want(roots.len() == 2, || format!("{} front pages after the collapse", roots.len()))
+}
+
+fn clone_rules() -> Result<(), String> {
+    let doc = json(FIX_RANK);
+    let query = doc["clone_query"].as_str().unwrap_or("");
+    let got = util::refine(query, drawn_rows(&doc["clone_draw"]), 8);
+    want(got.len() == 1, || format!("{} rows after the collapse", got.len()))?;
+    want(
+        got[0].url == "https://docs.djangoproject.com/en/5.2/topics/migrations/",
+        || got[0].url.clone(),
+    )?;
+    want(got[0].engines.len() == 4, || format!("{:?}", got[0].engines))?;
+    // the pair table is the rule list: the index page, the path case, the docs host, the doc
+    // roots, the docs.rs crate page, the release lines and the guards that keep pages apart
+    let pairs = doc["clone_pairs"].as_array().cloned().unwrap_or_default();
+    want(pairs.len() >= 24, || format!("{} pairs", pairs.len()))?;
+    for pair in pairs {
+        let a = pair["a"].as_str().unwrap_or("");
+        let b = pair["b"].as_str().unwrap_or("");
+        let rows = pair["rows"].as_u64().unwrap_or(1) as usize;
+        let got = util::collapse_clones("guide", vec![Row::raw("a", a, ""), Row::raw("b", b, "")]);
+        want(got.len() == rows, || format!("{} vs {} gave {} rows", a, b, got.len()))?;
+        if let Some(win) = pair["win"].as_str() {
+            let kept = if win == "b" { b } else { a };
+            want(got[0].url == kept, || format!("the wrong side won: {} vs {}", a, b))?;
+        }
+    }
+    Ok(())
+}
+
+fn consensus_bonus() -> Result<(), String> {
+    let doc = json(FIX_RANK);
+    let query = doc["consensus_query"].as_str().unwrap_or("");
+    let draw = drawn_rows(&doc["consensus_draw"]);
+    let Some(first) = draw.first().cloned() else {
+        return Err("the consensus draw is empty".into());
+    };
+    let lone = first.clone().with_engines(vec!["brave".into()]);
+    let two = first
+        .clone()
+        .with_engines(vec!["brave".into(), "bing".into()]);
+    let base = util::row_score(query, &lone);
+    want(util::row_score(query, &two) == base + 1, || "two engines did not add one".into())?;
+    want(util::row_score(query, &first) == base + 2, || {
+        "four engines did not cap at two".into()
+    })?;
+    // one engine is the baseline, and a bare root never collects the bonus
+    let root = Row::raw("git worktree remove", "https://github.com/", "git worktree remove")
+        .with_engines(vec!["brave".into(), "bing".into(), "duckduckgo".into()]);
+    let one = root.clone().with_engines(vec!["brave".into()]);
+    want(util::row_score(query, &root) == util::row_score(query, &one), || {
+        "a bare root earned consensus".into()
+    })?;
+    let got = util::rank(query, draw);
+    want(
+        got.first().map(|r| r.url.as_str()) == Some("https://git-scm.com/docs/git-worktree"),
+        || format!("{:?}", got.first().map(|r| r.url.clone())),
+    )
+}
+
+fn mirror_demotion() -> Result<(), String> {
+    let doc = json(FIX_RANK);
+    let query = doc["mirror_query"].as_str().unwrap_or("");
+    let draw = drawn_rows(&doc["mirror_draw"]);
+    want(draw.len() == 2, || format!("{} mirror rows", draw.len()))?;
+    let fr = util::row_score(query, &draw[0]);
+    let org = util::row_score(query, &draw[1]);
+    want(fr == org - 2, || format!("{} vs {}", fr, org))?;
+    let got = util::rank(query, draw);
+    want(got.len() == 2, || "the mirror was dropped".into())?;
+    want(
+        got.first().map(|r| r.url.as_str()) == Some("https://docs.example.org/guide/autovacuum"),
+        || format!("{:?}", got.first().map(|r| r.url.clone())),
+    )?;
+    // a Turkish query is not a plain English one: its own mirror is not noise
+    let tr = Row::raw("Django kurulumu", "https://docs.example.org/tr/rehber", "şğüöçı rehberi");
+    let en = Row::raw("Django kurulumu", "https://docs.example.org/en/rehber", "şğüöçı rehberi");
+    let q = "django şğüöçı istanbul rehberi";
+    want(util::row_score(q, &tr) == util::row_score(q, &en), || {
+        "a Turkish query paid the mirror penalty".into()
+    })
+}
+
+/// One row of a drawn fixture, in the shape `tests/fixtures/rank_v05.json` carries.
+fn drawn_row(v: &serde_json::Value) -> Option<Row> {
+    let title = v.get("title")?.as_str()?;
+    let url = v.get("url")?.as_str()?;
+    let snippet = v.get("snippet").and_then(|s| s.as_str()).unwrap_or("");
+    let engines = v
+        .get("engines")
+        .and_then(|e| e.as_array())
+        .map(|a| a.iter().filter_map(|e| e.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    Some(Row::raw(title, url, snippet).with_engines(engines))
+}
+
+fn drawn_rows(draw: &serde_json::Value) -> Vec<Row> {
+    draw.as_array()
+        .map(|a| a.iter().filter_map(drawn_row).collect())
+        .unwrap_or_default()
 }
 
 fn bare_root() -> Result<(), String> {

@@ -180,8 +180,9 @@ fn without_fragment(url: &str) -> &str {
 }
 
 /// The key two rows share when they are one page written two ways: the scheme, a leading
-/// `www.`, a default port, the fragment, the tracking parameters and a trailing slash all drop
-/// out. A meaningful query (`?page=2`) is part of the page and stays.
+/// `www.`, a default port, the fragment, the tracking parameters, a trailing slash and the file
+/// name of a directory index all drop out. A meaningful query (`?page=2`) is part of the page
+/// and stays.
 ///
 /// The fragment is stripped here, so two rows naming two anchors of one page still dedupe to
 /// one row.
@@ -215,11 +216,26 @@ pub fn canonical_key(url: &str) -> String {
         Some(i) => (&tail[..i], &tail[i..]),
         None => (tail, ""),
     };
+    let path = strip_index_page(path.trim_end_matches('/'));
     let trimmed = path.trim_end_matches('/');
     if let Some(qid) = stack_exchange_question_id(authority, trimmed) {
         return format!("{}/questions/{}", authority, qid);
     }
     format!("{}{}{}", authority, trimmed, query)
+}
+
+/// A directory and its index file are one page: a site links both, and an engine may return
+/// either. Only the index names are folded, and a trailing slash does not hide one; a real page
+/// keeps its file name, because `/reference/page.html` and `/reference/page` are two pages.
+fn strip_index_page(path: &str) -> &str {
+    let lower = path.to_ascii_lowercase();
+    for name in INDEX_FILES {
+        let suffix = format!("/{}", name);
+        if lower.ends_with(&suffix) {
+            return &path[..path.len() - suffix.len()];
+        }
+    }
+    path
 }
 
 fn stack_exchange_question_id<'a>(host: &str, path: &'a str) -> Option<&'a str> {
@@ -659,87 +675,263 @@ struct CloneShape {
     version: Option<String>,
 }
 
-/// A path segment that names a documentation version rather than a page: `4.2`, `3`, `v1`,
-/// `v2.1`, `latest`, `stable`. A four-digit number is a year on a permalink (`/2024/05/post`),
-/// so it never counts: dropping it would fold two articles into one.
-fn is_version_segment(seg: &str) -> bool {
-    let s = seg.to_ascii_lowercase();
-    if matches!(s.as_str(), "latest" | "stable" | "current") {
-        return true;
-    }
-    let digits = s.strip_prefix('v').unwrap_or(s.as_str());
-    if digits.is_empty()
-        || !digits.chars().any(|c| c.is_ascii_digit())
-        || !digits.chars().all(|c| c.is_ascii_digit() || c == '.')
-    {
+/// The index file of a directory. A site links `/reference/` and `/reference/index.html` for one
+/// page, so the file name is not what the page is.
+const INDEX_FILES: [&str; 3] = ["index.html", "index.htm", "index.php"];
+
+/// True for the file name of a directory index, in any case: a server that spells it
+/// `Index.html` still serves the directory.
+fn is_index_file(seg: &str) -> bool {
+    INDEX_FILES.contains(&seg.to_ascii_lowercase().as_str())
+}
+
+/// Version tokens that name a branch or a development channel rather than a release. They are
+/// still a version of the docs and collapse onto the released page, but every release outranks
+/// them: a reader wants the page the project ships, not the one it is still writing.
+const BRANCH_VERSIONS: [&str; 6] = ["master", "main", "dev", "devdocs", "next", "nightly"];
+
+/// Path roots under which a project keeps its documentation tree: `numpy.org/doc/stable/...`,
+/// `pandas.pydata.org/pandas-docs/dev/...`. The locale and the version come after the root, not
+/// at the start of the path, so the root is read and the family is keyed by what follows it.
+const DOC_ROOTS: [&str; 3] = ["doc", "docs", "pandas-docs"];
+
+/// The one-word spelling of "this is the development tree" (`numpy.org/devdocs/...`): a doc root
+/// and the dev version in one segment, which is why it folds onto `/doc/stable/`.
+const DEV_DOCS_ROOT: &str = "devdocs";
+
+/// A path that groups documentation by project (`docs.ansible.com/projects/ansible/latest`).
+const PROJECTS_ROOT: &str = "projects";
+
+/// The marker a consumed doc root leaves in the clone key: the three spellings of the root are
+/// one tree, while a page under the root never collides with the page of the same name at the
+/// site root.
+const DOC_ROOT_MARK: &str = "~doc";
+
+/// The marker a leading project segment leaves in the key when a documentation host names its
+/// tree without a doc-root path (`docs.aws.amazon.com/AWSEC2/latest/...`).
+const PROJECT_MARK: &str = "~project";
+
+/// True when `project` names a documentation tree and `next` is the locale or the version of
+/// it: `refman/8.0`, `prometheus/latest`, `AWSEC2/latest`. A locale, a version or a bare number
+/// is never the project itself, so a dated tree (`2024/05/post`) never reads as one.
+fn names_a_tree(project: &str, next: &str) -> bool {
+    if !project.chars().any(|c| c.is_ascii_alphabetic()) {
         return false;
     }
-    s.starts_with('v') || digits.contains('.') || digits.len() <= 3
+    let p = project.to_ascii_lowercase();
+    let n = next.to_ascii_lowercase();
+    !CLONE_LOCALES.contains(&p.as_str())
+        && !is_version_segment(project)
+        && (CLONE_LOCALES.contains(&n.as_str()) || is_version_segment(next))
+}
+
+/// A release line: `4.2`, `3`, `v2.1`, `7.1.x`, `9.0.x`. A four-digit number is a year on a
+/// permalink (`/2024/05/post`), so it never counts: dropping it would fold two articles into
+/// one. A wildcard names a line of releases (`opencv.org/4.x/`), not a single release.
+fn is_version_segment(seg: &str) -> bool {
+    let s = seg.to_ascii_lowercase();
+    if matches!(s.as_str(), "latest" | "stable" | "current")
+        || BRANCH_VERSIONS.contains(&s.as_str())
+    {
+        return true;
+    }
+    let core = s.strip_prefix('v').unwrap_or(s.as_str());
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return false;
+    }
+    let mut digits = 0;
+    for (i, part) in parts.iter().enumerate() {
+        if part.chars().all(|c| c.is_ascii_digit()) {
+            digits += 1;
+        } else {
+            return *part == "x" && i + 1 == parts.len() && digits > 0;
+        }
+    }
+    digits > 0 && (s.starts_with('v') || core.contains('.') || core.len() <= 3)
+}
+
+/// The host a clone family is keyed by: `docs.<domain>` and `<domain>` publish one tree, so the
+/// prefix folds onto the bare name. Only one label, and only when a registrable name is left:
+/// `docs.rs` would otherwise key on the bare suffix `rs`.
+fn clone_host(host: &str) -> String {
+    match host.strip_prefix("docs.") {
+        Some(rest) if rest.contains('.') => rest.to_string(),
+        _ => host.to_string(),
+    }
+}
+
+/// `docs.rs` serves the crate landing page twice: `docs.rs/<crate>` and
+/// `docs.rs/<crate>/<version>/<crate_with_underscores>/`. They are one page, and the versioned
+/// spelling is what the family is ranked by, so both yield the same tail. An item page keeps
+/// its item in the tail, so `macro.derive.html` and `src/...` stay rows of their own.
+fn docs_rs_tail(host: &str, segs: &[String]) -> Option<(String, Option<String>)> {
+    if host != "docs.rs" {
+        return None;
+    }
+    let krate = segs.first()?.to_ascii_lowercase();
+    let target = |s: &str| s.to_ascii_lowercase().replace('-', "_");
+    let version = match segs.get(1) {
+        Some(v) if is_version_segment(v) => v.to_ascii_lowercase(),
+        _ => return Some((segs.join("/").to_ascii_lowercase(), None)),
+    };
+    match segs.get(2) {
+        // The target directory spells the crate with underscores (`serde_json`).
+        Some(t) if target(t) == target(&krate) => {}
+        _ => return Some((segs.join("/").to_ascii_lowercase(), None)),
+    }
+    let mut tail = krate;
+    for seg in &segs[3..] {
+        tail.push('/');
+        tail.push_str(&seg.to_ascii_lowercase());
+    }
+    Some((tail, Some(version)))
 }
 
 fn clone_shape(url: &str) -> CloneShape {
-    let segs = path_segments(url);
-    let mut i = 0;
-    let locale = match segs.first() {
-        Some(s) if CLONE_LOCALES.contains(&s.to_ascii_lowercase().as_str()) => {
-            i += 1;
-            Some(s.to_ascii_lowercase())
-        }
-        _ => None,
-    };
+    let mut segs = path_segments(url);
+    if segs.last().map(|s| is_index_file(s)).unwrap_or(false) {
+        segs.pop();
+    }
+    let raw_host = host_of(url);
+    let host = raw_host.strip_prefix("www.").unwrap_or(&raw_host).to_string();
+    let clean = strip_url_noise(url);
+    // The anchor is not the page: two clone spellings that differ only in a `#section` are one
+    // family, exactly as they were before the printed url started keeping anchors.
+    let clean = without_fragment(&clean);
+    let query = clean
+        .find('?')
+        .map(|q| clean[q..].to_string())
+        .unwrap_or_default();
+    if let Some((tail, version)) = docs_rs_tail(&host, &segs) {
+        return CloneShape {
+            key: format!("{}|{}|{}", host, tail, query),
+            locale: None,
+            version,
+        };
+    }
+    let mut pos = 0;
+    let mut root: Option<String> = None;
+    let mut locale: Option<String> = None;
     let mut version: Option<String> = None;
+    if let Some(seg) = segs.first() {
+        let lower = seg.to_ascii_lowercase();
+        if DOC_ROOTS.contains(&lower.as_str()) {
+            root = Some(DOC_ROOT_MARK.to_string());
+            pos = 1;
+        } else if lower == DEV_DOCS_ROOT {
+            root = Some(DOC_ROOT_MARK.to_string());
+            version = Some("dev".to_string());
+            pos = 1;
+        } else if lower == PROJECTS_ROOT {
+            if let Some(name) = segs.get(1) {
+                root = Some(format!("{}/{}", PROJECTS_ROOT, name.to_ascii_lowercase()));
+                pos = 2;
+            }
+        }
+    }
+    // A doc root often carries a project before the locale and the version
+    // (`/doc/refman/8.0/en/...`, `/docs/prometheus/latest/...`). The project is part of the
+    // tree's identity, so it stays in the key while the version after it drops.
+    if let (Some(mark), Some(project), Some(next)) = (root.as_deref(), segs.get(pos), segs.get(pos + 1)) {
+        if names_a_tree(project, next) {
+            root = Some(format!("{}/{}", mark, project.to_ascii_lowercase()));
+            pos += 1;
+        }
+    }
+    // A docs host can name the project first and the doc root second:
+    // `docs.spring.io/spring-boot/docs/3.2.x/reference/...`, `docs.oracle.com/javase/8/docs/api/`.
+    if root.is_none() && pos == 0 && is_docs_host(&host) {
+        if let (Some(project), Some(second), Some(next)) = (segs.first(), segs.get(1), segs.get(2)) {
+            let project_lower = project.to_ascii_lowercase();
+            if DOC_ROOTS.contains(&second.to_ascii_lowercase().as_str())
+                && project.chars().any(|c| c.is_ascii_alphabetic())
+                && !CLONE_LOCALES.contains(&project_lower.as_str())
+                && !is_version_segment(project)
+                && (CLONE_LOCALES.contains(&next.to_ascii_lowercase().as_str())
+                    || is_version_segment(next))
+            {
+                root = Some(format!("{}/{}", PROJECT_MARK, project_lower));
+                pos = 2;
+            }
+        }
+    }
+    // On a documentation host the first segment is a project even without a doc-root path:
+    // `docs.aws.amazon.com/AWSEC2/latest`, `docs.ansible.com/ansible/15`.
+    if root.is_none() && pos == 0 && is_docs_host(&host) {
+        if let (Some(project), Some(next)) = (segs.first(), segs.get(1)) {
+            if names_a_tree(project, next) {
+                root = Some(format!("{}/{}", PROJECT_MARK, project.to_ascii_lowercase()));
+                pos = 1;
+            }
+        }
+    }
+    if let Some(seg) = segs.get(pos) {
+        if CLONE_LOCALES.contains(&seg.to_ascii_lowercase().as_str()) {
+            locale = Some(seg.to_ascii_lowercase());
+            pos += 1;
+        }
+    }
     let mut stripped = 0;
     while stripped < 2 {
-        match segs.get(i) {
+        match segs.get(pos) {
             Some(s) if is_version_segment(s) => {
                 if version.is_none() {
                     version = Some(s.to_ascii_lowercase());
                 }
-                i += 1;
+                pos += 1;
                 stripped += 1;
             }
             _ => break,
         }
     }
-    let host = host_of(url);
-    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
-    let clean = strip_url_noise(url);
-    // The anchor is not the page: two clone spellings that differ only in a `#section` are one
-    // family, exactly as they were before the printed url started keeping anchors.
-    let clean = without_fragment(&clean);
-    let query = clean.find('?').map(|q| clean[q..].to_string()).unwrap_or_default();
-    // A path that is nothing but a locale and a version is a page of its own (`/327/`, `/6.1/`,
-    // `/en/6.1/`), not a family root: stripping those segments would fold `xkcd.com/327/` and
-    // `xkcd.com/927/` into one row, and the `/en/6.1/` front page into the bare docs root. So
-    // the full path stays in the key and the url claims neither a locale nor a version.
-    let empty_tail = i > 0 && i == segs.len();
-    let tail = if empty_tail {
-        segs.join("/")
+    // A path that is nothing but a root, a locale and a version is a page of its own (`/327/`,
+    // `/6.1/`, `/en/6.1/`, `/docs/stable/`), not a family root: stripping those segments would
+    // fold `xkcd.com/327/` and `xkcd.com/927/` into one row, and the `/en/6.1/` front page into
+    // the bare docs root. So the full path stays in the key and the url claims neither.
+    let empty_tail = pos > 0 && pos == segs.len();
+    let (tail, locale, version) = if empty_tail {
+        (segs.join("/").to_ascii_lowercase(), None, None)
     } else {
-        segs[i..].join("/")
+        let rest = segs[pos..].join("/").to_ascii_lowercase();
+        let tail = match &root {
+            Some(mark) => format!("{}/{}", mark, rest),
+            None => rest,
+        };
+        (tail, locale, version)
     };
     CloneShape {
-        key: format!("{}|{}|{}", host, tail, query),
-        locale: if empty_tail { None } else { locale },
-        version: if empty_tail { None } else { version },
+        key: format!("{}|{}|{}", clone_host(&host), tail, query),
+        locale,
+        version,
     }
 }
 
-/// How new a version segment is. `latest` and `stable` point at the current docs and outrank
-/// any number; an unversioned path is the current docs as well and sits just under them.
-fn version_rank(version: Option<&str>) -> (u32, u32, u32) {
-    const TOP: u32 = u32::MAX;
+/// How new a version segment is, in four bands: the released channel (`stable`, `latest`,
+/// `current`) is the docs a project ships and wins; an unversioned path is the current docs as
+/// well and wins over a pinned release; a release outranks every branch (`master`, `main`,
+/// `dev`, `devdocs`, `next`, `nightly`), and a newer release outranks an older one. The tuple
+/// is measured left to right, so the band decides before the numbers do.
+fn version_rank(version: Option<&str>) -> (u8, u32, u32, u32) {
+    const RELEASED: u8 = 3;
+    const UNVERSIONED: u8 = 2;
+    const NUMBERED: u8 = 1;
+    const BRANCH: u8 = 0;
     let Some(v) = version else {
-        return (TOP - 1, 0, 0);
+        return (UNVERSIONED, 0, 0, 0);
     };
     if matches!(v, "latest" | "stable" | "current") {
-        return (TOP, 0, 0);
+        return (RELEASED, 0, 0, 0);
+    }
+    if BRANCH_VERSIONS.contains(&v) {
+        return (BRANCH, 0, 0, 0);
     }
     let mut parts = v
         .trim_start_matches('v')
         .split('.')
-        .filter_map(|p| p.parse::<u32>().ok());
+        .map(|p| p.parse::<u32>().unwrap_or(0));
     (
+        NUMBERED,
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
@@ -770,11 +962,18 @@ fn locale_preference(query: &str, locale: Option<&str>) -> i32 {
     }
 }
 
-fn clone_rank(query: &str, url: &str) -> (i32, (u32, u32, u32)) {
+/// The family a clone belongs to, ordered best first: the locale that serves the query, then the
+/// version, then the `docs.` host when the two are otherwise equal. Ties keep the spelling of
+/// the row that was seen first.
+fn clone_rank(query: &str, url: &str) -> (i32, (u8, u32, u32, u32), u8) {
     let shape = clone_shape(url);
+    let host = host_of(url);
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let docs_host = if host.starts_with("docs.") { 1 } else { 0 };
     (
         locale_preference(query, shape.locale.as_deref()),
         version_rank(shape.version.as_deref()),
+        docs_host,
     )
 }
 
@@ -1014,10 +1213,102 @@ fn script_penalty(query: &str, row: &crate::row::Row) -> i32 {
     }
 }
 
+/// Language names that ask for a page written in that language. A query carrying one is not a
+/// plain English query: a foreign mirror may be exactly what the reader asked for.
+const LANGUAGE_WORDS: [&str; 22] = [
+    "french", "german", "spanish", "turkish", "russian", "chinese", "japanese", "korean",
+    "portuguese", "italian", "polish", "dutch", "czech", "azerbaijani", "fr", "de", "es", "tr",
+    "ru", "zh", "ja", "ko",
+];
+
+/// Locale segments that mark a documentation tree written in another language. Only the leading
+/// segment is read, and only a plain English query pays any attention to it.
+const MIRROR_LOCALES: [&str; 29] = [
+    "fr", "de", "es", "pt", "it", "pl", "nl", "tr", "cs", "az", "ru", "zh", "ja", "ko",
+    "uk", "vi", "id", "ar", "he", "sv", "da", "fi", "no", "ro", "hu", "el", "zh-cn",
+    "zh-tw", "pt-br",
+];
+
+/// Country suffixes whose documentation is usually written in that country's language:
+/// `docs.postgresql.fr` is the French mirror of the manual.
+const MIRROR_TLDS: [&str; 18] = [
+    "fr", "de", "es", "it", "pl", "nl", "ru", "cn", "jp", "kr", "br", "cz", "tr", "ua",
+    "vn", "ro", "hu", "se",
+];
+
+/// True when the query reads as plain English: every letter is ASCII, and no word asks for
+/// another language. A query written with `ş` or `ğ` is not plain English, so the mirror rule
+/// stays out of its way, and a query with no letter at all (a symbol search) is left alone too:
+/// there is no language to prefer.
+fn plain_english(query: &str) -> bool {
+    let mut letters = 0;
+    for ch in query.chars().filter(|c| c.is_alphabetic()) {
+        if !ch.is_ascii() {
+            return false;
+        }
+        letters += 1;
+    }
+    letters > 0
+        && !query_words(query)
+            .iter()
+            .any(|w| LANGUAGE_WORDS.contains(&w.as_str()))
+}
+
+/// True for a host that serves documentation under a mark of its own: the prefixes the evidence
+/// rule rewards, plus a `docs`/`doc`/`reference`/`manual` label.
+fn is_docs_host(host: &str) -> bool {
+    let h = host.strip_prefix("www.").unwrap_or(host);
+    HOST_DOC_PREFIXES.iter().any(|p| h.starts_with(p))
+        || h.split('.')
+            .any(|l| matches!(l, "docs" | "doc" | "documentation" | "reference" | "manual"))
+}
+
+/// True when a row is a foreign-language mirror of a page: a path that opens with another
+/// language, or a country domain that serves documentation in that country's language. The
+/// caller applies it to a plain English query only, and only as a penalty on the score.
+fn foreign_mirror(url: &str) -> bool {
+    if path_segments(url)
+        .first()
+        .map(|s| MIRROR_LOCALES.contains(&s.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let host = host_of(url);
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let Some(tld) = host.rsplit('.').next() else {
+        return false;
+    };
+    MIRROR_TLDS.contains(&tld) && is_docs_host(host)
+}
+
+/// Two points for a foreign mirror on a plain English query: a nudge, never a drop and never a
+/// ban. A reader who asked in English gets the English page first, and the mirror is still in
+/// the draw behind it.
+fn mirror_penalty(query: &str, row: &crate::row::Row) -> i32 {
+    if plain_english(query) && foreign_mirror(&row.url) {
+        -2
+    } else {
+        0
+    }
+}
+
+/// The consensus bonus: independent engines that return the exact same deep url are evidence
+/// that the row is the page, not one engine's guess. Capped at +2 (one engine is the baseline,
+/// two agree, three or more agree), and gated: a bare root, a script the query cannot read, or a
+/// row with no query term in its title or url collects nothing.
+fn consensus_bonus(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
+    if is_bare_root(&row.url) || script_mismatch(query, row) || cov.strong == 0 {
+        return 0;
+    }
+    (row.engines.len().saturating_sub(1)).min(2) as i32
+}
+
 /// Everything a row is worth in one additive score: lexical term coverage (`2 * strong + weak`),
 /// coverage-gated documentation evidence (`rank_score * 2`, gated to 0 when a multi-term query
-/// only matched a single term), exact project-host bonus (`+3`), capped phrase tiebreak, and the
-/// two noise penalties.
+/// only matched a single term), exact project-host bonus (`+3`), capped phrase tiebreak, the
+/// capped multi-engine consensus bonus, and the three noise penalties (bare root, foreign mirror
+/// on a plain English query, script mismatch).
 pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
     let cov = coverage(query, row);
     let coverage_pts = (cov.strong as i32) * 2 + ((cov.total - cov.strong) as i32);
@@ -1033,6 +1324,8 @@ pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
         + doc_pts
         + exact_bonus
         + phrase_bonus(query, row)
+        + consensus_bonus(query, row, &cov)
+        + mirror_penalty(query, row)
         + bare_root_penalty(query, row)
         + script_penalty(query, row)
 }
@@ -1860,5 +2153,527 @@ mod tests {
         assert_eq!(phrase_bonus("django migrations squash", &loose), 0);
         // it never outweighs the coverage band
         assert!(phrase_bonus("django migrations squash", &row) <= 6);
+    }
+
+    // ------------------------------------------------------------ canonicalization and clones
+
+    #[test]
+    fn a_directory_and_its_index_file_are_one_key() {
+        assert_eq!(
+            canonical_key("https://docs.example.org/ref/index.html"),
+            canonical_key("https://docs.example.org/ref/")
+        );
+        assert_eq!(
+            canonical_key("https://docs.example.org/ref/index.htm"),
+            canonical_key("https://docs.example.org/ref")
+        );
+        assert_eq!(
+            canonical_key("https://docs.example.org/ref/index.php"),
+            canonical_key("https://docs.example.org/ref")
+        );
+        // a real page keeps its file name: `/ref/page.html` is not `/ref/page`
+        assert_ne!(
+            canonical_key("https://docs.example.org/ref/page.html"),
+            canonical_key("https://docs.example.org/ref/page")
+        );
+        // and the crate landing page is one row whichever spelling an engine returned
+        let rows = vec![
+            crate::row::Row::raw("serde", "https://docs.rs/serde/latest/serde/index.html", "Serde docs"),
+            crate::row::Row::raw("serde", "https://docs.rs/serde/latest/serde/", "Serde docs"),
+        ];
+        assert_eq!(dedupe(rows).len(), 1);
+    }
+
+    /// The url that survives a two-row clone family, or a panic when they did not collapse.
+    fn clone_winner(a: &str, b: &str) -> String {
+        let rows = vec![crate::row::Row::raw("a", a, ""), crate::row::Row::raw("b", b, "")];
+        let got = collapse_clones("guide", rows);
+        assert_eq!(got.len(), 1, "{} and {} did not collapse", a, b);
+        got[0].url.clone()
+    }
+
+    #[test]
+    fn the_index_page_of_a_clone_family_is_the_family() {
+        assert_eq!(
+            clone_winner(
+                "https://docs.example.org/en/7.1.x/guide/x/",
+                "https://docs.example.org/en/7.1.x/guide/x/index.html",
+            ),
+            "https://docs.example.org/en/7.1.x/guide/x/"
+        );
+        // and a different page of the same tree is still a different row
+        let apart = vec![
+            crate::row::Row::raw("a", "https://docs.example.org/en/7.1.x/guide/x.html", ""),
+            crate::row::Row::raw("b", "https://docs.example.org/en/7.1.x/guide/x", ""),
+        ];
+        assert_eq!(collapse_clones("guide", apart).len(), 2);
+    }
+
+    #[test]
+    fn a_clone_key_reads_the_path_without_case() {
+        // `gin.html` and `GIN.html` are one page, and the first spelling is kept on a tie
+        let rows = vec![
+            crate::row::Row::raw("GIN", "https://www.postgresql.org/docs/current/gin.html", ""),
+            crate::row::Row::raw("GIN", "https://www.postgresql.org/docs/current/GIN.html", ""),
+        ];
+        let got = collapse_clones("gin index", rows);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].url, "https://www.postgresql.org/docs/current/gin.html");
+    }
+
+    #[test]
+    fn a_wildcard_version_names_a_release_line() {
+        // `7.1.x` and `9.0.x` are two release lines of one page, and the newer line wins
+        assert_eq!(
+            clone_winner(
+                "https://docs.example.org/7.1.x/guide/x.html",
+                "https://docs.example.org/9.0.x/guide/x.html",
+            ),
+            "https://docs.example.org/9.0.x/guide/x.html"
+        );
+        // `N.x` is a release line too
+        assert_eq!(
+            clone_winner(
+                "https://docs.example.org/3.x/guide/x.html",
+                "https://docs.example.org/4.x/guide/x.html",
+            ),
+            "https://docs.example.org/4.x/guide/x.html"
+        );
+        // and a wildcard is a version, not a page name: the empty-tail guard stays in charge
+        let roots = vec![
+            crate::row::Row::raw("a", "https://docs.example.org/4.x/", ""),
+            crate::row::Row::raw("b", "https://docs.example.org/9.0.x/", ""),
+        ];
+        assert_eq!(collapse_clones("guide", roots).len(), 2);
+    }
+
+    #[test]
+    fn the_released_docs_beat_the_branch_docs() {
+        for (release, branch) in [
+            (
+                "https://docs.example.org/stable/guide/x.html",
+                "https://docs.example.org/master/guide/x.html",
+            ),
+            (
+                "https://docs.example.org/latest/guide/x.html",
+                "https://docs.example.org/main/guide/x.html",
+            ),
+            (
+                "https://docs.example.org/current/guide/x.html",
+                "https://docs.example.org/dev/guide/x.html",
+            ),
+            (
+                "https://docs.example.org/doc/stable/guide/x.html",
+                "https://docs.example.org/doc/devdocs/guide/x.html",
+            ),
+            (
+                "https://docs.example.org/latest/guide/x.html",
+                "https://docs.example.org/next/guide/x.html",
+            ),
+            (
+                "https://docs.example.org/stable/guide/x.html",
+                "https://docs.example.org/nightly/guide/x.html",
+            ),
+        ] {
+            assert_eq!(clone_winner(branch, release), release);
+            assert_eq!(clone_winner(release, branch), release);
+        }
+        // the bands in order: released channel, then unversioned, then a release, then a branch
+        assert_eq!(
+            clone_winner("https://example.org/stable/guide/x", "https://example.org/guide/x"),
+            "https://example.org/stable/guide/x"
+        );
+        assert_eq!(
+            clone_winner("https://example.org/guide/x", "https://example.org/6.1/guide/x"),
+            "https://example.org/guide/x"
+        );
+        assert_eq!(
+            clone_winner("https://example.org/6.1/guide/x", "https://example.org/master/guide/x"),
+            "https://example.org/6.1/guide/x"
+        );
+    }
+
+    #[test]
+    fn a_doc_root_holds_the_locale_and_the_version() {
+        // numpy keeps the release under `/doc/` and the development tree under `/devdocs/`:
+        // the second is the first root plus the dev version
+        let numpy = vec![
+            crate::row::Row::raw(
+                "numpy.array",
+                "https://numpy.org/doc/stable/reference/generated/numpy.array.html",
+                "snippet",
+            ),
+            crate::row::Row::raw(
+                "numpy.array",
+                "https://numpy.org/devdocs/reference/generated/numpy.array.html",
+                "",
+            ),
+        ];
+        let got = collapse_clones("numpy array", numpy);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0].url,
+            "https://numpy.org/doc/stable/reference/generated/numpy.array.html"
+        );
+        // `pandas-docs` and `docs` are one tree, and the unversioned tree is the current docs
+        assert_eq!(
+            clone_winner(
+                "https://pandas.pydata.org/pandas-docs/dev/reference/api/pandas.DataFrame.html",
+                "https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.html",
+            ),
+            "https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.html"
+        );
+        // a project tree under `projects/<name>` reads the version after the name
+        assert_eq!(
+            clone_winner(
+                "https://docs.ansible.com/projects/ansible/latest/playbook_guide/index.html",
+                "https://docs.ansible.com/projects/ansible/15/playbook_guide/index.html",
+            ),
+            "https://docs.ansible.com/projects/ansible/latest/playbook_guide/index.html"
+        );
+        // the root is part of the family, so a doc page never folds onto the site root page
+        let apart = vec![
+            crate::row::Row::raw("a", "https://docs.example.org/docs/guide/x.html", ""),
+            crate::row::Row::raw("b", "https://docs.example.org/guide/x.html", ""),
+        ];
+        assert_eq!(collapse_clones("guide", apart).len(), 2);
+        // and a doc root with no page after it is a root of its own
+        let roots = vec![
+            crate::row::Row::raw("a", "https://docs.example.org/docs/", ""),
+            crate::row::Row::raw("b", "https://docs.example.org/docs/stable/", ""),
+        ];
+        assert_eq!(collapse_clones("docs", roots).len(), 2);
+    }
+
+    #[test]
+    fn a_project_between_the_doc_root_and_the_version_is_part_of_the_tree() {
+        // mysql keeps the manual at `/doc/refman/<version>/en/...`, prometheus at
+        // `/docs/prometheus/<version>/...`: the project stays, the version drops
+        assert_eq!(
+            clone_winner(
+                "https://dev.mysql.com/doc/refman/8.0/en/select.html",
+                "https://dev.mysql.com/doc/refman/5.7/en/select.html",
+            ),
+            "https://dev.mysql.com/doc/refman/8.0/en/select.html"
+        );
+        assert_eq!(
+            clone_winner(
+                "https://prometheus.io/docs/prometheus/latest/querying/basics/",
+                "https://prometheus.io/docs/prometheus/2.45/querying/basics/",
+            ),
+            "https://prometheus.io/docs/prometheus/latest/querying/basics/"
+        );
+        // the project is part of the identity: two trees under one doc root stay apart
+        let trees = vec![
+            crate::row::Row::raw("a", "https://docs.example.org/docs/alpha/2/guide/x.html", ""),
+            crate::row::Row::raw("b", "https://docs.example.org/docs/beta/2/guide/x.html", ""),
+        ];
+        assert_eq!(collapse_clones("guide", trees).len(), 2);
+        // a dated tree is not a project plus a version
+        let dated = vec![
+            crate::row::Row::raw("a", "https://docs.example.org/docs/2024/05/post.html", ""),
+            crate::row::Row::raw("b", "https://docs.example.org/docs/2024/06/post.html", ""),
+        ];
+        assert_eq!(collapse_clones("guide", dated).len(), 2);
+    }
+
+    #[test]
+    fn a_docs_host_names_its_tree_in_the_first_segment() {
+        // aws and ansible put the project before the version with no doc-root path at all
+        assert_eq!(
+            clone_winner(
+                "https://docs.aws.amazon.com/cli/latest/reference/s3/",
+                "https://docs.aws.amazon.com/cli/v1/reference/s3/",
+            ),
+            "https://docs.aws.amazon.com/cli/latest/reference/s3/"
+        );
+        assert_eq!(
+            clone_winner(
+                "https://docs.ansible.com/ansible/latest/playbook_guide/index.html",
+                "https://docs.ansible.com/ansible/15/playbook_guide/index.html",
+            ),
+            "https://docs.ansible.com/ansible/latest/playbook_guide/index.html"
+        );
+        // the doc root can come after the project: spring boot keeps
+        // `spring-boot/docs/<version>/reference/...`
+        assert_eq!(
+            clone_winner(
+                "https://docs.spring.io/spring-boot/docs/3.2.x/reference/html/actuator.html",
+                "https://docs.spring.io/spring-boot/docs/current/reference/html/actuator.html",
+            ),
+            "https://docs.spring.io/spring-boot/docs/current/reference/html/actuator.html"
+        );
+        // only a documentation host reads its first segment as a project: two question ids on
+        // stack overflow are two pages, and their slugs may well match
+        let questions = vec![
+            crate::row::Row::raw(
+                "a",
+                "https://stackoverflow.com/questions/123/how-to-install-python",
+                "",
+            ),
+            crate::row::Row::raw(
+                "b",
+                "https://stackoverflow.com/questions/456/how-to-install-python",
+                "",
+            ),
+        ];
+        assert_eq!(collapse_clones("install python", questions).len(), 2);
+        // and a repository path is not a project of a docs tree either
+        let repos = vec![
+            crate::row::Row::raw("a", "https://github.com/owner/repo/tree/main/src", ""),
+            crate::row::Row::raw("b", "https://github.com/owner/repo/tree/2.0/src", ""),
+        ];
+        assert_eq!(collapse_clones("src", repos).len(), 2);
+    }
+
+    #[test]
+    fn the_docs_rs_crate_landing_page_is_one_family() {
+        let root = "https://docs.rs/serde";
+        let latest = "https://docs.rs/serde/latest/serde/";
+        let pinned = "https://docs.rs/serde/1.0.210/serde/";
+        assert_eq!(clone_winner(root, latest), latest);
+        assert_eq!(clone_winner(pinned, latest), latest);
+        assert_eq!(clone_winner(root, pinned), root);
+        // the crate landing page is not an item page
+        let items = vec![
+            crate::row::Row::raw("root", root, ""),
+            crate::row::Row::raw("derive", "https://docs.rs/serde/latest/serde/macro.derive.html", ""),
+        ];
+        assert_eq!(collapse_clones("serde derive", items).len(), 2);
+        // and two items are two rows
+        let gear = vec![
+            crate::row::Row::raw("derive", "https://docs.rs/serde/latest/serde/macro.derive.html", ""),
+            crate::row::Row::raw("src", "https://docs.rs/serde/latest/serde/src/serde/lib.rs.html", ""),
+        ];
+        assert_eq!(collapse_clones("serde derive", gear).len(), 2);
+        // the target directory spells the crate with underscores
+        assert_eq!(
+            clone_winner("https://docs.rs/serde_json", "https://docs.rs/serde_json/latest/serde_json/"),
+            "https://docs.rs/serde_json/latest/serde_json/"
+        );
+    }
+
+    #[test]
+    fn a_docs_host_and_its_bare_domain_are_one_family() {
+        // the stable page on the docs host and the 7.4 line on the bare domain are one page
+        assert_eq!(
+            clone_winner(
+                "https://pytest.org/en/7.4.x/how-to/parametrize.html",
+                "https://docs.pytest.org/en/stable/how-to/parametrize.html",
+            ),
+            "https://docs.pytest.org/en/stable/how-to/parametrize.html"
+        );
+        // on a version and locale tie the `docs.` host is the one kept
+        assert_eq!(
+            clone_winner(
+                "https://pytest.org/en/stable/how-to/parametrize.html",
+                "https://docs.pytest.org/en/stable/how-to/parametrize.html",
+            ),
+            "https://docs.pytest.org/en/stable/how-to/parametrize.html"
+        );
+        // unrelated hosts never collapse, however the path is spelled
+        let apart = vec![
+            crate::row::Row::raw("a", "https://docs.example.org/en/stable/guide/x.html", ""),
+            crate::row::Row::raw("b", "https://example.net/en/stable/guide/x.html", ""),
+        ];
+        assert_eq!(collapse_clones("guide", apart).len(), 2);
+        // and `docs.rs` is its own host, not the bare suffix `rs`
+        assert_ne!(clone_shape("https://docs.rs/serde").key, clone_shape("https://rs/serde").key);
+    }
+
+    #[test]
+    fn a_numbered_root_is_not_a_docs_family_root() {
+        // two numbered pages are two pages, with or without an index file
+        let comics = vec![
+            crate::row::Row::raw("327", "https://xkcd.com/327/index.html", ""),
+            crate::row::Row::raw("927", "https://xkcd.com/927/", ""),
+        ];
+        assert_eq!(collapse_clones("xkcd", comics).len(), 2);
+        let cats = vec![
+            crate::row::Row::raw("404", "https://http.cat/404", ""),
+            crate::row::Row::raw("500", "https://http.cat/500", ""),
+        ];
+        assert_eq!(collapse_clones("http cat", cats).len(), 2);
+        // a versioned front page is not the bare front page of the docs
+        let roots = vec![
+            crate::row::Row::raw("docs", "https://docs.example.org/", ""),
+            crate::row::Row::raw("6.1 docs", "https://docs.example.org/en/6.1/", ""),
+        ];
+        assert_eq!(collapse_clones("docs", roots).len(), 2);
+    }
+
+    // ------------------------------------------------------------ score additions
+
+    #[test]
+    fn independent_engines_break_a_tie_and_the_bonus_is_capped_at_two() {
+        let q = "git worktree add";
+        let row = |engines: &[&str]| {
+            crate::row::Row::raw(
+                "git worktree add",
+                "https://git-scm.com/docs/git-worktree",
+                "Add a linked working tree to a repository",
+            )
+            .with_engines(engines.iter().map(|e| e.to_string()).collect())
+        };
+        let none = row_score(q, &row(&[]));
+        assert_eq!(row_score(q, &row(&["brave"])), none, "one engine is the baseline");
+        assert_eq!(row_score(q, &row(&["brave", "bing"])), none + 1);
+        assert_eq!(row_score(q, &row(&["brave", "bing", "mojeek"])), none + 2);
+        assert_eq!(row_score(q, &row(&["a", "b", "c", "d", "e"])), none + 2);
+    }
+
+    #[test]
+    fn a_bare_root_or_a_mismatched_script_collects_no_consensus() {
+        let q = "git worktree add";
+        let root = |n: usize| {
+            crate::row::Row::raw("git worktree add", "https://github.com/", "a repository host")
+                .with_engines((0..n).map(|i| format!("e{}", i)).collect())
+        };
+        assert_eq!(row_score(q, &root(1)), row_score(q, &root(0)), "one engine beat none");
+        assert_eq!(row_score(q, &root(4)), row_score(q, &root(1)), "a bare root earned consensus");
+        // a Hangul title already takes the script penalty, and it earns no bonus on top
+        let hangul = |n: usize| {
+            crate::row::Row::raw("깃 워크트리 정리", "https://velog.io/@me/git-worktree", "git worktree add")
+                .with_engines((0..n).map(|i| format!("e{}", i)).collect())
+        };
+        assert_eq!(row_score(q, &hangul(4)), row_score(q, &hangul(1)));
+        // the gate is coverage: a row whose terms sit only in the snippet gets nothing
+        let unrelated = |n: usize| {
+            crate::row::Row::raw("notes", "https://example.org/notes", "git worktree add")
+                .with_engines((0..n).map(|i| format!("e{}", i)).collect())
+        };
+        assert_eq!(row_score(q, &unrelated(4)), row_score(q, &unrelated(1)));
+    }
+
+    #[test]
+    fn the_new_bonus_and_penalty_never_touch_rank_score() {
+        // the documented weights are read from the url alone; the consensus bonus and the mirror
+        // penalty live in row_score, so rank_score cannot move with them
+        assert_eq!(rank_score("serde rename_all attribute", "https://docs.serde.rs/api/x"), 6);
+        assert_eq!(rank_score("serde rename_all attribute", "https://docs.serde.fr/api/x"), 6);
+        let mirror = crate::row::Row::raw("x", "https://docs.serde.fr/api/x", "")
+            .with_engines(vec!["a".into(), "b".into(), "c".into()]);
+        assert_eq!(rank_score("serde rename_all attribute", &mirror.url), 6);
+    }
+
+    #[test]
+    fn a_foreign_mirror_goes_two_points_down_on_a_plain_english_query() {
+        let q = "postgres autovacuum tuning";
+        let en = crate::row::Row::raw(
+            "Tuning autovacuum",
+            "https://docs.example.org/en/guide/autovacuum",
+            "postgres tuning notes",
+        );
+        let tr_row = crate::row::Row::raw(
+            "Tuning autovacuum",
+            "https://docs.example.org/tr/guide/autovacuum",
+            "postgres tuning notes",
+        );
+        assert_eq!(row_score(q, &tr_row), row_score(q, &en) - 2);
+        // every locale on the list is a mirror, and the list is read at the front of the path
+        for locale in MIRROR_LOCALES {
+            let row = crate::row::Row::raw(
+                "Tuning autovacuum",
+                &format!("https://docs.example.org/{}/guide/autovacuum", locale),
+                "postgres tuning notes",
+            );
+            if FOREIGN_LOCALES.contains(&locale) {
+                // a locale in another script already takes the script penalty, and the mirror
+                // rule adds to it rather than replacing it
+                assert!(
+                    row_score(q, &row) <= row_score(q, &en) - 2,
+                    "{} was not demoted",
+                    locale
+                );
+            } else {
+                assert_eq!(row_score(q, &row), row_score(q, &en) - 2, "{} was not demoted", locale);
+            }
+        }
+        // a country domain on a documentation host is a mirror too
+        let fr_host = crate::row::Row::raw(
+            "Tuning autovacuum",
+            "https://docs.example.fr/guide/autovacuum",
+            "postgres tuning notes",
+        );
+        let org_host = crate::row::Row::raw(
+            "Tuning autovacuum",
+            "https://docs.example.org/guide/autovacuum",
+            "postgres tuning notes",
+        );
+        assert_eq!(row_score(q, &fr_host), row_score(q, &org_host) - 2);
+        // a company on a country domain is not a documentation mirror
+        let shop = crate::row::Row::raw(
+            "Autovacuum parts",
+            "https://example.fr/autovacuum",
+            "postgres tuning",
+        );
+        let shop_org = crate::row::Row::raw(
+            "Autovacuum parts",
+            "https://example.org/autovacuum",
+            "postgres tuning",
+        );
+        assert_eq!(row_score(q, &shop), row_score(q, &shop_org));
+        // and the rows are never dropped: the rank still hands every one of them back
+        assert_eq!(rank(q, vec![fr_host, tr_row]).len(), 2);
+    }
+
+    #[test]
+    fn the_mirror_penalty_is_inert_on_a_turkish_or_non_latin_query() {
+        let tr_row = crate::row::Row::raw(
+            "Django kurulumu",
+            "https://docs.example.org/tr/rehber",
+            "şğüöçı rehberi",
+        );
+        let en_row = crate::row::Row::raw(
+            "Django kurulumu",
+            "https://docs.example.org/en/rehber",
+            "şğüöçı rehberi",
+        );
+        // the Turkish letters make it a Turkish query, not a plain English one
+        let trq = "django şğüöçı istanbul rehberi";
+        assert_eq!(row_score(trq, &tr_row), row_score(trq, &en_row));
+        // naming the language is an explicit request for it
+        for q in ["django kurulumu turkish", "django kurulumu tr"] {
+            assert_eq!(row_score(q, &tr_row), row_score(q, &en_row), "{}", q);
+        }
+        // the country domain is inert too: `docs.example.tr` is not demoted for a Turkish query
+        let tr_host = crate::row::Row::raw(
+            "Django kurulumu",
+            "https://docs.example.tr/rehber",
+            "şğüöçı rehberi",
+        );
+        let org_host = crate::row::Row::raw(
+            "Django kurulumu",
+            "https://docs.example.org/rehber",
+            "şğüöçı rehberi",
+        );
+        assert_eq!(row_score(trq, &tr_host), row_score(trq, &org_host));
+        // and on a plain English query the country host is the one that pays
+        assert_eq!(row_score("django installation guide", &tr_host), row_score("django installation guide", &org_host) - 2);
+        // a non-Latin query keeps the mirror in front of it
+        let ko_q = "django 장고 설치";
+        let ko_row = crate::row::Row::raw("django 설치", "https://example.org/ko/guide", "장고 안내");
+        let ko_en = crate::row::Row::raw("django 설치", "https://example.org/en/guide", "장고 안내");
+        assert_eq!(row_score(ko_q, &ko_row), row_score(ko_q, &ko_en));
+        // and a query with no letter at all has no language to prefer
+        assert_eq!(row_score("20 30 40", &tr_row), row_score("20 30 40", &en_row));
+    }
+
+    #[test]
+    fn a_foreign_mirror_loses_to_its_english_twin_and_costs_no_slot() {
+        let q = "django migrations squash";
+        let de = crate::row::Row::raw(
+            "Migrations",
+            "https://docs.djangoproject.com/de/6.1/topics/migrations/",
+            "squash",
+        );
+        let en = crate::row::Row::raw(
+            "Migrations",
+            "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+            "squash",
+        );
+        assert_eq!(row_score(q, &de), row_score(q, &en) - 2);
+        // the clone collapse keeps the English twin, so the penalty costs no output slot
+        assert_eq!(collapse_clones(q, vec![de, en.clone()])[0].url, en.url);
     }
 }
