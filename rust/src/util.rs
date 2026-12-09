@@ -183,8 +183,8 @@ fn without_fragment(url: &str) -> &str {
 /// `www.`, a default port, the fragment, the tracking parameters and a trailing slash all drop
 /// out. A meaningful query (`?page=2`) is part of the page and stays.
 ///
-/// The fragment is stripped here as well as in the printed url, so two rows naming two anchors
-/// of one page still dedupe to one row.
+/// The fragment is stripped here, so two rows naming two anchors of one page still dedupe to
+/// one row.
 pub fn canonical_key(url: &str) -> String {
     let clean = strip_url_noise(url);
     let clean = without_fragment(&clean);
@@ -247,6 +247,16 @@ fn union_engines(into: &mut Vec<String>, extra: &[String]) {
 /// and the provenance of both is kept: the same page over https with a snippet wins over its
 /// http twin without one, and `[brave,bing]` from two draws still says who found it.
 pub fn dedupe(rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
+    dedupe_by(rows, canonical_key)
+}
+
+/// [`dedupe`] with the identity of a page named by the caller: the research fusion folds arXiv
+/// version spellings and DOI spellings on top of the canonical key, and one merge rule for the
+/// row that survives is better than two that can drift apart.
+pub fn dedupe_by<F>(rows: Vec<crate::row::Row>, key_of: F) -> Vec<crate::row::Row>
+where
+    F: Fn(&str) -> String,
+{
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut out: Vec<crate::row::Row> = Vec::new();
     for mut row in rows {
@@ -254,7 +264,7 @@ pub fn dedupe(rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
         // the output through the row that happened to be cleaner, while the anchor the row
         // carried stays: it is part of where the link goes.
         row.url = strip_url_noise(&row.url);
-        let key = canonical_key(&row.url);
+        let key = key_of(&row.url);
         let Some(&i) = seen.get(&key) else {
             seen.insert(key, out.len());
             out.push(row);
@@ -1464,6 +1474,21 @@ mod tests {
         assert_eq!(got[0].title, "clean");
         assert_eq!(got[0].snippet, "a snippet");
         assert_eq!(got[0].engines, vec!["brave", "bing"]);
+    }
+
+    #[test]
+    fn dedupe_by_reads_the_key_the_caller_names() {
+        let rows = vec![
+            crate::row::Row::raw("one", "https://example.org/a", "s")
+                .with_engines(vec!["arxiv".into()]),
+            crate::row::Row::raw("two", "https://example.org/b", "s")
+                .with_engines(vec!["openalex".into()]),
+        ];
+        // A key that ignores the path folds two pages into one row, and the merge keeps both
+        // provenances: the caller's key decides identity, not the row's url.
+        let got = dedupe_by(rows, |_| "one".to_string());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].engines, vec!["arxiv", "openalex"]);
     }
 
     #[test]

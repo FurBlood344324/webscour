@@ -98,6 +98,9 @@ fn checks() -> Vec<Check> {
         ("json row shape", row_json),
         ("month-only dates", dates),
         ("fresh merge", fresh_merge),
+        ("research keys", research_keys),
+        ("research fusion", research_fusion),
+        ("code fusion", code_fusion),
     ]
 }
 
@@ -595,6 +598,88 @@ fn fresh_merge() -> Result<(), String> {
     )?;
     want(sources::merge_fresh(rows, 5, "2026-11-11").len() == 1, || {
         "the since floor let an older row through".into()
+    })
+}
+
+fn research_keys() -> Result<(), String> {
+    let key = sources::research_dedupe_key;
+    let v1 = key("https://arxiv.org/abs/1706.03762v1");
+    let v7 = key("https://arxiv.org/abs/1706.03762v7");
+    let pdf = key("http://export.arxiv.org/pdf/1706.03762");
+    want(v1 == v7 && v7 == pdf, || format!("{} {} {}", v1, v7, pdf))?;
+    want(
+        key("https://doi.org/10.1016/j.cell.2015.12.041")
+            == key("http://dx.doi.org/10.1016/j.cell.2015.12.041"),
+        || "the two DOI hosts split one paper".into(),
+    )?;
+    want(
+        key("https://doi.org/10.48550/arXiv.1706.03762") == v7,
+        || "the arXiv DOI missed its landing page".into(),
+    )?;
+    want(key("https://example.org/a") != key("https://example.org/b"), || {
+        "two different pages shared a key".into()
+    })
+}
+
+fn research_fusion() -> Result<(), String> {
+    let title = "Attention Is All You Need";
+    let pools = vec![
+        sources::tag_source(
+            vec![Row::raw(title, "https://arxiv.org/abs/1706.03762v1", "")],
+            "arxiv",
+        ),
+        sources::tag_source(
+            vec![Row::raw(
+                title,
+                "https://doi.org/10.48550/arXiv.1706.03762",
+                "NeurIPS 2017 · high citation count",
+            )],
+            "openalex",
+        ),
+        sources::tag_source(
+            vec![Row::raw(
+                title,
+                "https://dx.doi.org/10.48550/arXiv.1706.03762",
+                "NeurIPS 2017",
+            )],
+            "crossref",
+        ),
+    ];
+    let got = sources::merge_bundle("attention is all you need", pools, 5);
+    want(got.len() == 1, || format!("{} rows", got.len()))?;
+    want(got[0].engines == vec!["arxiv", "openalex", "crossref"], || {
+        format!("{:?}", got[0].engines)
+    })?;
+    want(got[0].url.contains("doi.org"), || got[0].url.clone())
+}
+
+fn code_fusion() -> Result<(), String> {
+    let pools = vec![
+        sources::tag_source(
+            vec![Row::raw("serde-rs/serde", "https://github.com/serde-rs/serde", "Rust · 9000 stars")],
+            "github",
+        ),
+        sources::tag_source(
+            vec![Row::raw(
+                "How to rename a serde field",
+                "https://stackoverflow.com/q/1",
+                "answered · rust",
+            )],
+            "so",
+        ),
+        sources::tag_source(
+            vec![Row::raw("Serde tricks", "https://example.org/serde", "serde rename")],
+            "hn",
+        ),
+        Vec::new(),
+    ];
+    let got = sources::merge_bundle("serde rename", pools, 3);
+    want(got.len() == 3, || format!("{} rows", got.len()))?;
+    want(got.iter().all(|r| !r.engines.is_empty()), || {
+        "a fused row lost its provenance".into()
+    })?;
+    want(sources::merge_bundle("serde rename", vec![], 5).is_empty(), || {
+        "an empty bundle produced rows".into()
     })
 }
 

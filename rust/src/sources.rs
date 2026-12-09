@@ -12,12 +12,18 @@
 //! Row shape is the same everywhere: title, url, snippet, plus `published` when the source really
 //! carries a publication date. Nothing invents one: a Wikipedia article has no publication date,
 //! and pretending its last-edit timestamp is one would corrupt `--fresh`.
+//!
+//! Two fusion modes sit on top of these sources: `--source research` asks arXiv, OpenAlex,
+//! Crossref and GitHub repositories in parallel, and `--source code` asks GitHub repositories,
+//! Stack Overflow and Hacker News in parallel. Each row is tagged with the source that found it,
+//! duplicates across sources collapse while keeping every provenance, and the merged draw is
+//! ranked once by the Hybrid v2 rules in [`util::rank`].
 
 use serde_json::Value;
 
 use crate::net::{self, FetchError};
 use crate::row::Row;
-use crate::search::js_num;
+use crate::search::{arxiv_search, gh_repos, hn_search, js_num, so_search};
 use crate::util;
 
 const JSON_ACCEPT: &str = "application/json";
@@ -43,6 +49,12 @@ pub const API_SOURCES: [&str; 14] = [
 
 pub const FRESH_SOURCES: [&str; 2] = ["googlenews", "bbc"];
 
+/// The sources `--source research` asks, in the order their pools are reported.
+pub const RESEARCH_SOURCES: [&str; 4] = ["arxiv", "openalex", "crossref", "github"];
+
+/// The sources `--source code` asks.
+pub const CODE_SOURCES: [&str; 3] = ["github", "so", "hn"];
+
 /// The SearXNG categories passed through as `--category`. Opt-in and never a default: a category
 /// changes which engines answer, so it changes the answer.
 pub const CATEGORIES: [&str; 7] = ["general", "it", "science", "news", "images", "files", "social"];
@@ -55,7 +67,10 @@ pub fn sources_help() -> String {
         .copied()
         .filter(|s| *s != "arxiv-api")
         .collect();
-    format!("web|github|so|hn|discourse:<base>|{}", names.join("|"))
+    format!(
+        "web|github|so|hn|research|code|discourse:<base>|{}",
+        names.join("|")
+    )
 }
 
 // ------------------------------------------------------------------ small helpers
@@ -727,6 +742,108 @@ pub fn rfc822_date(text: &str) -> String {
     String::new()
 }
 
+// ------------------------------------------------------------------ fusion
+
+/// Tag every row that does not name its upstream yet, so a fused row always says which source
+/// found it. A row that already carries provenance keeps it: only a blank list is filled.
+pub fn tag_source(mut rows: Vec<Row>, name: &str) -> Vec<Row> {
+    for row in &mut rows {
+        if row.engines.is_empty() {
+            row.engines = vec![name.to_string()];
+        }
+    }
+    rows
+}
+
+/// Round-robin pools into one draw: no source's own order decides a tie on the whole bundle,
+/// and the first pool still leads the first round.
+fn interleave(pools: Vec<Vec<Row>>) -> Vec<Row> {
+    let mut chains: Vec<std::vec::IntoIter<Row>> = pools.into_iter().map(Vec::into_iter).collect();
+    let mut out: Vec<Row> = Vec::new();
+    loop {
+        let mut moved = false;
+        for chain in &mut chains {
+            if let Some(row) = chain.next() {
+                out.push(row);
+                moved = true;
+            }
+        }
+        if !moved {
+            return out;
+        }
+    }
+}
+
+/// The key two research rows share when they name one paper: [`util::canonical_key`] plus the
+/// spellings that name the same work rather than two pages. An arXiv landing page and its PDF
+/// route lose the version suffix, the `/abs/` and `/pdf/` routes, and the arXiv DOI
+/// (`10.48550/arXiv.<id>`) lands on the same key, so an OpenAlex or Crossref hit for that DOI
+/// joins the arXiv row. The `doi.org` and `dx.doi.org` spellings of one DOI collapse as well.
+pub fn research_dedupe_key(url: &str) -> String {
+    let key = util::canonical_key(url);
+    let (host, path) = match key.find('/') {
+        Some(i) => (&key[..i], &key[i..]),
+        None => (key.as_str(), ""),
+    };
+    if host == "arxiv.org" || host.ends_with(".arxiv.org") {
+        if let Some(id) = arxiv_path_id(path) {
+            return format!("arxiv:{}", id);
+        }
+    }
+    if host == "doi.org" || host == "dx.doi.org" {
+        let doi = path.trim_start_matches('/').to_ascii_lowercase();
+        if let Some(id) = doi.strip_prefix("10.48550/arxiv.") {
+            return format!("arxiv:{}", strip_version(id));
+        }
+        if !doi.is_empty() {
+            return format!("doi:{}", doi);
+        }
+    }
+    key
+}
+
+/// The paper id in an arXiv path: `/abs/1706.03762v7`, `/pdf/1706.03762` and an old-style
+/// `abs/hep-th/9901001v2` all yield the id without its version.
+fn arxiv_path_id(path: &str) -> Option<String> {
+    let rest = path
+        .strip_prefix("/abs/")
+        .or_else(|| path.strip_prefix("/pdf/"))?
+        .split('?')
+        .next()
+        .unwrap_or("");
+    let id = strip_version(rest);
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+/// `1706.03762v7` and `1706.03762v2.pdf` become `1706.03762`; an id with no version is returned
+/// as written.
+fn strip_version(text: &str) -> String {
+    let text = text.strip_suffix(".pdf").unwrap_or(text);
+    let bytes = text.as_bytes();
+    let mut cut = bytes.len();
+    while cut > 0 && bytes[cut - 1].is_ascii_digit() {
+        cut -= 1;
+    }
+    if cut > 0 && cut < bytes.len() && bytes[cut - 1] == b'v' {
+        text[..cut - 1].to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+/// Fuse the pools of a bundle: one interleaved draw, one row per page or paper with every source
+/// that found it in `engines`, and the Hybrid v2 ranking (coverage, evidence, per-host
+/// diversity) over the merged set, cut to `limit`.
+pub fn merge_bundle(query: &str, pools: Vec<Vec<Row>>, limit: usize) -> Vec<Row> {
+    let rows = interleave(pools);
+    let rows = util::dedupe_by(rows, research_dedupe_key);
+    util::rank(query, rows).into_iter().take(limit).collect()
+}
+
 // ------------------------------------------------------------------ the requests
 
 fn first_word(query: &str) -> String {
@@ -1028,6 +1145,109 @@ where
     merge_fresh(rows, limit, since)
 }
 
+/// How deep each source of a bundle is asked: enough rows to rank and dedupe across sources,
+/// and never more than one GitHub unauthenticated search should spend.
+fn bundle_depth(limit: usize) -> usize {
+    limit.clamp(5, 10)
+}
+
+/// What one worker in a fused bundle answered: its rows and the one footer a source can add.
+struct Answer {
+    name: &'static str,
+    rows: Result<(Vec<Row>, Option<String>), FetchError>,
+}
+
+impl Answer {
+    fn plain(name: &'static str, got: Result<Vec<Row>, FetchError>) -> Answer {
+        Answer {
+            name,
+            rows: got.map(|rows| (rows, None)),
+        }
+    }
+}
+
+/// The GitHub answer with its rate-limit footer already worded, the same contract `--source
+/// github` keeps: a call that answered prints the header, and a missing header is `None` rather
+/// than an invented number.
+fn github_answer(query: &str, depth: usize) -> Answer {
+    Answer {
+        name: "github",
+        rows: gh_repos(query, depth).map(|(rows, remaining)| {
+            (
+                rows,
+                Some(format!(
+                    "github rate limit remaining: {}",
+                    remaining.unwrap_or_else(|| "None".into())
+                )),
+            )
+        }),
+    }
+}
+
+/// Wait for one worker, and turn a panic into that source's failure instead of the command's: a
+/// fused answer fails open one source at a time.
+fn joined(handle: std::thread::ScopedJoinHandle<'_, Answer>, name: &'static str) -> Answer {
+    handle.join().unwrap_or_else(|_| Answer {
+        name,
+        rows: Err(FetchError::new("worker thread panicked")),
+    })
+}
+
+/// Tag, report and fuse the answers of one bundle. A source that failed is named on stderr and
+/// its pool stays empty, so every healthy source still lands.
+fn gather(answers: Vec<Answer>, query: &str, limit: usize) -> (Vec<Row>, Option<String>) {
+    let mut pools: Vec<Vec<Row>> = Vec::with_capacity(answers.len());
+    let mut footer: Option<String> = None;
+    for answer in answers {
+        match answer.rows {
+            Ok((rows, note)) => {
+                footer = note.or(footer);
+                pools.push(tag_source(rows, answer.name));
+            }
+            Err(e) => eprintln!("backend {}: {}", answer.name, e),
+        }
+    }
+    (merge_bundle(query, pools, limit), footer)
+}
+
+/// `--source research`: arXiv, OpenAlex, Crossref and GitHub repositories, one scoped thread
+/// each. The answer is one fused draw with every source's provenance, plus the GitHub
+/// rate-limit footer when that call answered.
+pub fn research(query: &str, limit: usize) -> (Vec<Row>, Option<String>) {
+    let depth = bundle_depth(limit);
+    let answers = std::thread::scope(|scope| {
+        let h_arxiv = scope.spawn(|| Answer::plain("arxiv", arxiv_search(query, depth)));
+        let h_openalex = scope.spawn(|| Answer::plain("openalex", openalex(query, depth)));
+        let h_crossref = scope.spawn(|| Answer::plain("crossref", crossref(query, depth)));
+        let h_github = scope.spawn(|| github_answer(query, depth));
+        vec![
+            joined(h_arxiv, "arxiv"),
+            joined(h_openalex, "openalex"),
+            joined(h_crossref, "crossref"),
+            joined(h_github, "github"),
+        ]
+    });
+    gather(answers, query, limit)
+}
+
+/// `--source code`: GitHub repositories, Stack Overflow and Hacker News, one scoped thread each,
+/// fused the same way as [`research`]. GitHub is asked once, repositories only, because two
+/// calls would spend two thirds of the unauthenticated minute.
+pub fn code(query: &str, limit: usize) -> (Vec<Row>, Option<String>) {
+    let depth = bundle_depth(limit);
+    let answers = std::thread::scope(|scope| {
+        let h_github = scope.spawn(|| github_answer(query, depth));
+        let h_so = scope.spawn(|| Answer::plain("so", so_search(query, depth)));
+        let h_hn = scope.spawn(|| Answer::plain("hn", hn_search(query, depth)));
+        vec![
+            joined(h_github, "github"),
+            joined(h_so, "so"),
+            joined(h_hn, "hn"),
+        ]
+    });
+    gather(answers, query, limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1242,5 +1462,127 @@ convolutional neural networks. </summary>
         assert_eq!(iso_date("2026-11-10T21:50:21Z"), "2026-11-10");
         assert_eq!(iso_date("2026/11/10"), "2026-11-10");
         assert_eq!(iso_date("2016"), "");
+    }
+
+    fn research_row(title: &str, url: &str, snippet: &str, source: &str) -> Vec<Row> {
+        tag_source(vec![Row::raw(title, url, snippet)], source)
+    }
+
+    #[test]
+    fn tag_source_fills_only_a_blank_provenance() {
+        let mine = Row::raw("a", "https://example.org/a", "").with_engines(vec!["searxng".into()]);
+        let got = tag_source(vec![Row::raw("b", "https://example.org/b", ""), mine], "arxiv");
+        assert_eq!(got[0].engines, vec!["arxiv"]);
+        assert_eq!(got[1].engines, vec!["searxng"], "a named upstream stays named");
+    }
+
+    #[test]
+    fn arxiv_versions_and_doi_spellings_share_one_key() {
+        let key = research_dedupe_key;
+        let v1 = key("https://arxiv.org/abs/1706.03762v1");
+        assert_eq!(v1, key("http://arxiv.org/abs/1706.03762v7"));
+        assert_eq!(v1, key("https://arxiv.org/pdf/1706.03762"));
+        assert_eq!(v1, key("https://export.arxiv.org/pdf/1706.03762v2.pdf"));
+        assert_eq!(v1, key("https://doi.org/10.48550/arXiv.1706.03762"));
+        assert_eq!(
+            key("https://doi.org/10.1016/j.cell.2015.12.041"),
+            key("http://dx.doi.org/10.1016/j.cell.2015.12.041")
+        );
+        // an old-style id keeps its slash and loses only the version
+        assert_eq!(
+            key("https://arxiv.org/abs/hep-th/9901001v2"),
+            key("http://arxiv.org/abs/hep-th/9901001")
+        );
+        // two different papers never share a key
+        assert_ne!(key("https://doi.org/10.1/a"), key("https://dx.doi.org/10.1/b"));
+        assert_ne!(v1, key("https://arxiv.org/abs/1706.03763"));
+    }
+
+    #[test]
+    fn a_paper_found_three_ways_is_one_row_with_three_engines() {
+        let title = "Attention Is All You Need";
+        let pools = vec![
+            research_row(title, "https://arxiv.org/abs/1706.03762v1", "", "arxiv"),
+            research_row(
+                title,
+                "https://doi.org/10.48550/arXiv.1706.03762",
+                "NeurIPS 2017 · high citation count",
+                "openalex",
+            ),
+            research_row(
+                title,
+                "https://dx.doi.org/10.48550/arXiv.1706.03762",
+                "NeurIPS 2017",
+                "crossref",
+            ),
+        ];
+        let got = merge_bundle("attention is all you need", pools, 5);
+        assert_eq!(got.len(), 1, "one paper, one row");
+        assert_eq!(got[0].engines, vec!["arxiv", "openalex", "crossref"]);
+        assert_eq!(got[0].url, "https://doi.org/10.48550/arXiv.1706.03762");
+        assert!(got[0].snippet.contains("NeurIPS"), "the richer row survived");
+    }
+
+    #[test]
+    fn a_fused_bundle_ranks_by_coverage_and_spreads_the_hosts() {
+        let mut first = Vec::new();
+        for i in 1..=5 {
+            first.push(Row::raw(
+                &format!("django migrations squash {}", i),
+                &format!("https://one.example/p{}", i),
+                "",
+            ));
+        }
+        let second = vec![
+            Row::raw("Django migrations", "https://two.example/django", ""),
+            Row::raw("Squash with Django", "https://three.example/squash", "django"),
+        ];
+        let got = merge_bundle(
+            "django migrations squash",
+            vec![tag_source(first, "arxiv"), tag_source(second, "crossref")],
+            8,
+        );
+        let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            vec![
+                "https://one.example/p1",
+                "https://one.example/p2",
+                "https://two.example/django",
+                "https://three.example/squash",
+                "https://one.example/p3",
+                "https://one.example/p4",
+                "https://one.example/p5",
+            ],
+            "coverage sorts first and one host cannot swallow the primary slots"
+        );
+        assert!(got.iter().all(|r| !r.engines.is_empty()));
+    }
+
+    #[test]
+    fn a_failed_or_empty_pool_does_not_take_the_bundle_with_it() {
+        assert!(merge_bundle("anything", vec![], 5).is_empty());
+        assert!(merge_bundle("anything", vec![vec![], vec![]], 5).is_empty());
+        let alive = research_row(
+            "Django migrations",
+            "https://docs.example.org/en/6.1/topics/migrations/",
+            "squash",
+            "crossref",
+        );
+        let got = merge_bundle("django migrations squash", vec![vec![], alive, vec![]], 5);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].engines, vec!["crossref"]);
+        // the limit is the bundle's, not each source's
+        let many: Vec<Vec<Row>> = (0..5)
+            .map(|i| {
+                research_row(
+                    &format!("django {}", i),
+                    &format!("https://h{}.example/", i),
+                    "",
+                    "arxiv",
+                )
+            })
+            .collect();
+        assert_eq!(merge_bundle("django", many, 3).len(), 3);
     }
 }
