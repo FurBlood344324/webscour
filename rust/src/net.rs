@@ -288,8 +288,20 @@ pub fn append_text(have: &str, add: &str) -> String {
     }
 }
 
-/// Unwrap the redirect shells DDG and Bing put in front of a result URL.
+/// Unwrap the redirect shells DDG and Bing put in front of a result URL, then strip the noise
+/// of the click: a fragment and the tracking parameters say how a reader arrived, never which
+/// page was reached, so no row carries them out.
 pub fn unwrap_url(href: &str) -> String {
+    let found = unwrap_shell(href);
+    if found.is_empty() {
+        found
+    } else {
+        util::strip_url_noise(&found)
+    }
+}
+
+/// The href a redirect shell wraps, before the click noise is stripped.
+fn unwrap_shell(href: &str) -> String {
     let mut href = href.trim().to_string();
     if let Some(rest) = href.strip_prefix("//") {
         href = format!("https://{}", rest);
@@ -397,5 +409,22 @@ mod tests {
     fn append_text_does_not_invent_spaces_before_punctuation() {
         assert_eq!(append_text("Hello", ", world"), "Hello, world");
         assert_eq!(append_text("Hello", "world"), "Hello world");
+    }
+
+    #[test]
+    fn the_click_tail_of_an_unwrapped_url_is_dropped() {
+        assert_eq!(
+            unwrap_url("https://example.org/x?utm_source=serp&utm_medium=click#section"),
+            "https://example.org/x"
+        );
+        assert_eq!(
+            unwrap_url("https://example.org/x?a=1&fbclid=2"),
+            "https://example.org/x?a=1"
+        );
+        // a redirect shell is unwrapped first and cleaned after, never the other way round
+        assert_eq!(
+            unwrap_url("//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fx%3Futm_campaign%3Dc&rut=1"),
+            "https://example.org/x"
+        );
     }
 }

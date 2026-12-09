@@ -223,7 +223,7 @@ pub fn searx_web(query: &str, limit: usize, category: &str, verbose: bool) -> Re
         union_dead(&mut dead, dead2);
     }
     let pool = util::pick_on_topic(query, got);
-    let got: Vec<Row> = util::rank(query, pool).into_iter().take(limit).collect();
+    let got = util::refine(query, pool, limit);
     if got.is_empty() {
         return Err(FetchError::new(format!("no results ({} engines down)", dead.len())));
     }
@@ -234,7 +234,9 @@ pub fn searx_web(query: &str, limit: usize, category: &str, verbose: bool) -> Re
 }
 
 /// Two draws of the same question as one list: the first draw keeps its order and its rows, the
-/// second contributes what the first did not carry, and a repeated url is kept once.
+/// second contributes what the first did not carry, and a repeated url is kept once with the
+/// provenance of both. A clone of a url the first draw already had is deduped by the same rule,
+/// because the canonical key is what decides it, not the spelling.
 pub fn merge_draws(first: Vec<Row>, second: Vec<Row>) -> Vec<Row> {
     let mut both = first;
     both.extend(second);
@@ -323,10 +325,11 @@ fn scrape(name: &str, query: &str, limit: usize, verbose: bool) -> Result<Vec<Ro
             rows
         }
     };
-    // The same ranking as the searxng path, so both routes sort alike, and the take(limit) comes
-    // after it: a documentation row that sat below the cut can still reach the output.
+    // The same finishing pass as the searxng path, so both routes sort alike: one row per page,
+    // one per clone family, then the rank and the cut, so a documentation row that sat below the
+    // cut can still reach the output.
     let kept = accept_draw(query, got)?;
-    Ok(util::rank(query, kept).into_iter().take(limit).collect())
+    Ok(util::refine(query, kept, limit))
 }
 
 fn check_blocked(page: &str) -> Result<(), FetchError> {
@@ -336,16 +339,23 @@ fn check_blocked(page: &str) -> Result<(), FetchError> {
     Ok(())
 }
 
-/// True when a searxng answer is thin enough to ask the scrapers as well. A category rules the
-/// scrapers out: DuckDuckGo lite and bing cannot be asked for `it` or `news`.
+/// The row-count half of the thin-answer rule: fewer than three rows is a quality signal, so
+/// the scrapers are asked as well. A category rules them out, because DuckDuckGo lite and bing
+/// cannot be asked for `it` or `news`.
 pub fn wants_fallback(rows: usize, category: &str) -> bool {
     rows < SEARX_FALLBACK_BELOW && category.is_empty()
 }
 
-/// A scraper draw replaces the searxng answer only when it is strictly longer: a shorter draw is
-/// not a better one, and an equal one carries the same amount of evidence.
-pub fn scraper_replaces(current: usize, drawn: usize) -> bool {
-    drawn > current
+/// The whole thin-answer rule, which is what `--source web` acts on: too few rows, or too few
+/// rows that could answer. A row answers when it is a deep page whose script matches the query,
+/// so three bare roots and a Hangul page under a Latin query count as nothing: a short answer is
+/// a quality signal, not an answer.
+pub fn thin_answer(query: &str, rows: &[Row], limit: usize, category: &str) -> bool {
+    if !category.is_empty() {
+        return false;
+    }
+    wants_fallback(rows.len(), category)
+        || util::clean_rows(query, rows) < limit.min(SEARX_FALLBACK_BELOW)
 }
 
 /// The whole web chain: SearXNG (unless a category rules the scrapers out), then the fallbacks
@@ -362,19 +372,22 @@ pub fn web_search<W: FnMut(&str)>(
         Ok(rows) => results = rows,
         Err(e) => warn(&format!("backend searxng: {}", e)),
     }
-    if wants_fallback(results.len(), category) {
+    if thin_answer(query, &results, limit, category) {
         for name in ["ddg-lite", "ddg-html", "bing"] {
             match scrape(name, query, limit, verbose) {
                 Ok(rows) if !rows.is_empty() => {
-                    if scraper_replaces(results.len(), rows.len()) {
-                        results = rows;
-                    }
+                    // A thin searxng answer is a look at the question, not a deficit the
+                    // scrapers have to beat. Both draws are kept and the finishing pass
+                    // decides, so a row only one of them found is not lost, and every row
+                    // still says which engine answered it.
+                    results = merge_draws(results, rows);
                     break;
                 }
                 Ok(_) => warn(&format!("backend {}: 0 results", name)),
                 Err(e) => warn(&format!("backend {}: {}", name, e)),
             }
         }
+        results = util::refine(query, results, limit);
     }
     results
 }
@@ -411,12 +424,87 @@ mod tests {
     }
 
     #[test]
-    fn a_scraper_draw_replaces_only_a_shorter_answer() {
-        assert!(scraper_replaces(0, 1));
-        assert!(scraper_replaces(2, 3));
-        assert!(!scraper_replaces(3, 3));
-        assert!(!scraper_replaces(3, 2));
-        assert!(!scraper_replaces(0, 0));
+    fn the_row_count_floor_survives_the_merge_rule() {
+        // The floor still means what it meant; the decision is thin_answer now, which also
+        // reads the rows themselves.
+        assert!(wants_fallback(0, ""));
+        assert!(!wants_fallback(SEARX_FALLBACK_BELOW, ""));
+    }
+
+    fn deep_rows(n: usize) -> Vec<Row> {
+        (0..n)
+            .map(|i| {
+                Row::raw(
+                    "Django migrations",
+                    &format!("https://docs.example.org/en/6.1/topics/migrations/{}", i),
+                    "squash them",
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_thin_answer_is_short_or_unclean() {
+        let q = "django migrations squash";
+        assert!(thin_answer(q, &[], 8, ""));
+        assert!(thin_answer(q, &deep_rows(2), 8, ""));
+        assert!(!thin_answer(q, &deep_rows(3), 8, ""));
+        // three rows, but only one of them could answer: a bare root and a Hangul page are not
+        // index coverage, and the scrapers are asked as well
+        let thin = vec![
+            deep_rows(1)[0].clone(),
+            Row::raw("Velog", "https://velog.io/", ""),
+            Row::raw("장고 마이그레이션", "https://velog.io/@me/1", "django"),
+        ];
+        assert!(thin_answer(q, &thin, 8, ""));
+        // a category is a route the scrapers cannot take, thin or not
+        assert!(!thin_answer(q, &[], 8, "it"));
+        // a limit under three asks for less, and three clean rows are enough for one
+        assert!(!thin_answer(q, &deep_rows(3), 1, ""));
+    }
+
+    #[test]
+    fn the_fallback_draw_is_merged_not_swapped() {
+        // Two different searxng rows, one of them a bare root, and a scraper that found the
+        // same docs page again plus one page searxng never had.
+        let searx = vec![
+            Row::raw(
+                "Migrations",
+                "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+                "squash",
+            )
+            .with_engines(vec!["brave".into()]),
+            Row::raw("Velog", "https://velog.io/", ""),
+        ];
+        let scraper = vec![
+            Row::raw(
+                "Migrations again",
+                "https://docs.djangoproject.com/en/6.1/topics/migrations/#squash",
+                "squash them",
+            )
+            .with_engines(vec!["bing".into()]),
+            Row::raw(
+                "Stack Overflow: squash",
+                "https://stackoverflow.com/q/7",
+                "django migrations squash",
+            ),
+        ];
+        let merged = merge_draws(searx, scraper);
+        let got: Vec<&str> = merged.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(
+            got,
+            vec![
+                "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+                "https://velog.io/",
+                "https://stackoverflow.com/q/7",
+            ]
+        );
+        // the row both draws carried says so, and the anchor spelling did not make a second row
+        assert_eq!(merged[0].engines, vec!["brave", "bing"]);
+        // the finishing pass keeps the docs page on top of the bare root
+        let refined = util::refine("django migrations squash", merged, 8);
+        assert_eq!(refined[0].url, "https://docs.djangoproject.com/en/6.1/topics/migrations/");
+        assert_eq!(refined.len(), 3);
     }
 
     #[test]
