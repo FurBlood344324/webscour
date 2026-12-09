@@ -494,9 +494,8 @@ fn path_of(url: &str) -> String {
     rest[..end].to_ascii_lowercase()
 }
 
-/// The non-empty path segments of a url, as written: no case folding, because a locale and a
-/// version are compared case-insensitively but two paths are not the same page when they differ
-/// in case.
+/// The non-empty path segments of a url, as written: callers decide whether to fold case
+/// (`clone_shape` lowercases its path key; locale and version checks compare case-insensitively).
 fn path_segments(url: &str) -> Vec<String> {
     let clean = strip_url_noise(url);
     let start = clean.find("://").map(|i| i + 3).unwrap_or(0);
@@ -671,6 +670,7 @@ pub fn clean_rows(query: &str, rows: &[crate::row::Row]) -> usize {
 /// everything after them.
 struct CloneShape {
     key: String,
+    cross_host_key: Option<String>,
     locale: Option<String>,
     version: Option<String>,
 }
@@ -806,6 +806,7 @@ fn clone_shape(url: &str) -> CloneShape {
     if let Some((tail, version)) = docs_rs_tail(&host, &segs) {
         return CloneShape {
             key: format!("{}|{}|{}", host, tail, query),
+            cross_host_key: None,
             locale: None,
             version,
         };
@@ -885,11 +886,21 @@ fn clone_shape(url: &str) -> CloneShape {
             _ => break,
         }
     }
+    // Some trees place the locale after the version (`doc/refman/8.0/en/select.html`).
+    if locale.is_none() {
+        if let Some(seg) = segs.get(pos) {
+            if CLONE_LOCALES.contains(&seg.to_ascii_lowercase().as_str()) {
+                locale = Some(seg.to_ascii_lowercase());
+                pos += 1;
+            }
+        }
+    }
     // A path that is nothing but a root, a locale and a version is a page of its own (`/327/`,
     // `/6.1/`, `/en/6.1/`, `/docs/stable/`), not a family root: stripping those segments would
     // fold `xkcd.com/327/` and `xkcd.com/927/` into one row, and the `/en/6.1/` front page into
     // the bare docs root. So the full path stays in the key and the url claims neither.
     let empty_tail = pos > 0 && pos == segs.len();
+    let has_doc_structure = !empty_tail && (version.is_some() || root.is_some());
     let (tail, locale, version) = if empty_tail {
         (segs.join("/").to_ascii_lowercase(), None, None)
     } else {
@@ -900,8 +911,14 @@ fn clone_shape(url: &str) -> CloneShape {
         };
         (tail, locale, version)
     };
+    let cross_host_key = if has_doc_structure {
+        Some(format!("{}|{}|{}", clone_host(&host), tail, query))
+    } else {
+        None
+    };
     CloneShape {
-        key: format!("{}|{}|{}", clone_host(&host), tail, query),
+        key: format!("{}|{}|{}", host, tail, query),
+        cross_host_key,
         locale,
         version,
     }
@@ -982,14 +999,29 @@ fn clone_rank(query: &str, url: &str) -> (i32, (u8, u32, u32, u32), u8) {
 /// query's script wins, then the newest version, and the provenance of the lost clones is kept.
 pub fn collapse_clones(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut seen_cross: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut out: Vec<crate::row::Row> = Vec::new();
     for row in rows {
-        let key = clone_shape(&row.url).key;
-        let Some(&i) = seen.get(&key) else {
-            seen.insert(key, out.len());
+        let shape = clone_shape(&row.url);
+        let existing = seen.get(&shape.key).copied().or_else(|| {
+            shape
+                .cross_host_key
+                .as_ref()
+                .and_then(|ck| seen_cross.get(ck).copied())
+        });
+        let Some(i) = existing else {
+            let idx = out.len();
+            seen.insert(shape.key, idx);
+            if let Some(ck) = shape.cross_host_key {
+                seen_cross.insert(ck, idx);
+            }
             out.push(row);
             continue;
         };
+        seen.entry(shape.key).or_insert(i);
+        if let Some(ck) = shape.cross_host_key {
+            seen_cross.entry(ck).or_insert(i);
+        }
         let previous = out[i].clone();
         let mut engines = previous.engines.clone();
         union_engines(&mut engines, &row.engines);
@@ -1221,11 +1253,13 @@ const LANGUAGE_WORDS: [&str; 22] = [
     "ru", "zh", "ja", "ko",
 ];
 
-/// Locale segments that mark a documentation tree written in another language. Only the leading
-/// segment is read, and only a plain English query pays any attention to it.
-const MIRROR_LOCALES: [&str; 29] = [
+/// Locale segments that mark a documentation tree written in another language. Only checked on
+/// documentation hosts or documentation paths with at least two segments, and only for plain
+/// English queries (`uk` is omitted because `/uk/` on English sites is overwhelmingly UK English,
+/// while Cyrillic Ukrainian is already caught by `script_mismatch`).
+const MIRROR_LOCALES: [&str; 28] = [
     "fr", "de", "es", "pt", "it", "pl", "nl", "tr", "cs", "az", "ru", "zh", "ja", "ko",
-    "uk", "vi", "id", "ar", "he", "sv", "da", "fi", "no", "ro", "hu", "el", "zh-cn",
+    "vi", "id", "ar", "he", "sv", "da", "fi", "no", "ro", "hu", "el", "zh-cn",
     "zh-tw", "pt-br",
 ];
 
@@ -1263,23 +1297,27 @@ fn is_docs_host(host: &str) -> bool {
             .any(|l| matches!(l, "docs" | "doc" | "documentation" | "reference" | "manual"))
 }
 
-/// True when a row is a foreign-language mirror of a page: a path that opens with another
-/// language, or a country domain that serves documentation in that country's language. The
-/// caller applies it to a plain English query only, and only as a penalty on the score.
+/// True when a row is a foreign-language mirror of a documentation page: a documentation host or
+/// documentation-marked path that opens with a non-English locale segment, or a country domain
+/// that serves documentation in that country's language. The caller applies it to a plain English
+/// query only, and only as a penalty on the score.
 fn foreign_mirror(url: &str) -> bool {
-    if path_segments(url)
-        .first()
-        .map(|s| MIRROR_LOCALES.contains(&s.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+    let host = host_of(url);
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let docs_host = is_docs_host(host);
+    let segs = path_segments(url);
+    let path_lower = path_of(url);
+    let docs_path = PATH_DOC_MARKS.iter().any(|m| path_lower.contains(m));
+    if (docs_host || docs_path)
+        && segs.len() >= 2
+        && MIRROR_LOCALES.contains(&segs[0].to_ascii_lowercase().as_str())
     {
         return true;
     }
-    let host = host_of(url);
-    let host = host.strip_prefix("www.").unwrap_or(&host);
     let Some(tld) = host.rsplit('.').next() else {
         return false;
     };
-    MIRROR_TLDS.contains(&tld) && is_docs_host(host)
+    MIRROR_TLDS.contains(&tld) && docs_host
 }
 
 /// Two points for a foreign mirror on a plain English query: a nudge, never a drop and never a
@@ -1295,13 +1333,21 @@ fn mirror_penalty(query: &str, row: &crate::row::Row) -> i32 {
 
 /// The consensus bonus: independent engines that return the exact same deep url are evidence
 /// that the row is the page, not one engine's guess. Capped at +2 (one engine is the baseline,
-/// two agree, three or more agree), and gated: a bare root, a script the query cannot read, or a
-/// row with no query term in its title or url collects nothing.
+/// two agree, three or more agree), deduplicating blank or repeated engine names, and gated: a
+/// bare root, a script the query cannot read, or a row with no query term in its title or url
+/// collects nothing.
 fn consensus_bonus(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
     if is_bare_root(&row.url) || script_mismatch(query, row) || cov.strong == 0 {
         return 0;
     }
-    (row.engines.len().saturating_sub(1)).min(2) as i32
+    let mut distinct: Vec<&str> = Vec::new();
+    for eng in &row.engines {
+        let name = eng.trim();
+        if !name.is_empty() && !distinct.contains(&name) {
+            distinct.push(name);
+        }
+    }
+    (distinct.len().saturating_sub(1)).min(2) as i32
 }
 
 /// Everything a row is worth in one additive score: lexical term coverage (`2 * strong + weak`),
@@ -2675,5 +2721,61 @@ mod tests {
         assert_eq!(row_score(q, &de), row_score(q, &en) - 2);
         // the clone collapse keeps the English twin, so the penalty costs no output slot
         assert_eq!(collapse_clones(q, vec![de, en.clone()])[0].url, en.url);
+    }
+
+    #[test]
+    fn docs_host_folding_and_mirror_locales_never_mangle_plain_pages() {
+        // Bare roots and unversioned non-doc paths on `docs.<host>` stay separate from `<host>`.
+        let gh = collapse_clones(
+            "github actions",
+            vec![
+                crate::row::Row::raw("GitHub", "https://github.com/", ""),
+                crate::row::Row::raw("GitHub Docs", "https://docs.github.com/", ""),
+                crate::row::Row::raw("GitHub Pricing", "https://github.com/pricing", ""),
+                crate::row::Row::raw("GitHub Docs Pricing", "https://docs.github.com/en/pricing", ""),
+            ],
+        );
+        assert_eq!(gh.len(), 4);
+        let gg = collapse_clones(
+            "google forms",
+            vec![
+                crate::row::Row::raw("Google Forms", "https://google.com/forms", ""),
+                crate::row::Row::raw("Google Docs Forms", "https://docs.google.com/forms", ""),
+            ],
+        );
+        assert_eq!(gg.len(), 2);
+
+        // `<version>/<locale>` order collapses across locales too (`dev.mysql.com/doc/refman/8.0/en/...`).
+        let mysql = collapse_clones(
+            "mysql select",
+            vec![
+                crate::row::Row::raw("SELECT", "https://dev.mysql.com/doc/refman/8.0/ja/select.html", ""),
+                crate::row::Row::raw("SELECT", "https://dev.mysql.com/doc/refman/8.0/en/select.html", ""),
+            ],
+        );
+        assert_eq!(mysql.len(), 1);
+        assert_eq!(mysql[0].url, "https://dev.mysql.com/doc/refman/8.0/en/select.html");
+
+        // Non-docs hosts with `/it/`, `/id/`, `/cs/`, `/vi/`, `/uk/` are NOT penalized as mirrors.
+        for url in [
+            "https://company.com/it/careers",
+            "https://site.com/id/12345",
+            "https://university.edu/cs/courses",
+            "https://example.com/vi/cheatsheet",
+            "https://bbc.com/uk/news",
+        ] {
+            assert!(!foreign_mirror(url), "{} should not be flagged as mirror", url);
+        }
+        // A doc-marked path on a non-docs mirror host IS still flagged.
+        assert!(foreign_mirror(
+            "https://fastapi.xiniushu.com/az/tutorial/dependencies/dependencies-with-yield/"
+        ));
+
+        // Duplicate or blank engine names cannot inflate consensus_bonus.
+        let dup = crate::row::Row::raw("Git worktree", "https://example.org/worktree", "")
+            .with_engines(vec!["yahoo".into(), "yahoo".into(), "".into()]);
+        let single = crate::row::Row::raw("Git worktree", "https://example.org/worktree", "")
+            .with_engines(vec!["yahoo".into()]);
+        assert_eq!(row_score("git worktree", &dup), row_score("git worktree", &single));
     }
 }
