@@ -5,14 +5,16 @@ a local SearXNG first, then the scrapers, plus a free API for each shape of answ
 paper, a repository, a story, a feed). No API key, no account, no log. The crate is `webscour`,
 the binary is `wsc`, and the direct dependency list is four crates.
 
-`web` asks a **local** SearXNG (`127.0.0.1:8888`, `WEBSEARCH_SEARXNG` overrides) and merges, in
-order, `lite.duckduckgo.com`, `html.duckduckgo.com` and Bing when the answer is thin. Lost backends
-are reported on stderr rather than hidden. Two parallel zero-credit bundles fuse structured sources
-with `std::thread::scope`: `research` (`arxiv`, `openalex`, `crossref`, `github` repos) and `code`
-(`github` repos, `so`, `hn`). Every single structured API is also reachable directly: `github`,
-`so`, `hn`, `arxiv`, `discourse:<base>`, `rss:<feed-url>`, `wikipedia`, `openalex`, `crossref`,
-`arxiv-api`, `europepmc`, `pubmed`, `pypi`, `npm`, `crates`, `devto`, `wayback`, `googlenews`,
-`bbc`.
+`web` asks a **local** SearXNG (`127.0.0.1:8888`, `WEBSEARCH_SEARXNG` overrides) in parallel with
+a narrow intent specialist when applicable (`arxiv`, `mdn`, `archwiki`), and merges, in order,
+`mwmbl`, `purili`, `lite.duckduckgo.com`, `html.duckduckgo.com`, and Bing when the answer is thin.
+Lost backends are reported on stderr rather than hidden. Two parallel zero-credit bundles fuse
+structured sources with `std::thread::scope`: `research` (`arxiv`, `openalex`, `crossref`, `github`
+repos) and `code` (`github` repos, `so`, `hn`), while `--broad` widens `--source web` with GitHub
+plus one source. Every single structured API is also reachable directly: `github`, `so`, `hn`,
+`arxiv`, `discourse:<base>`, `rss:<feed-url>`, `mdn`, `archwiki`, `hf`, `wikipedia`, `openalex`,
+`crossref`, `arxiv-api`, `europepmc`, `pubmed`, `pypi`, `npm`, `crates`, `devto`, `wayback`,
+`googlenews`, `bbc`.
 
 The row shape, the clip lengths and the `--json` bytes are the contract: title, url, snippet,
 engines, published. The page verbs (`fetch`, `pdf`, `map`, `crawl`) are not here; they live in
@@ -32,14 +34,17 @@ CAPTCHA; for the meta-search results, run one on loopback at `127.0.0.1:8888` or
 ## Usage
 
 ```
-wsc search "<query>" [--source SRC] [--limit N] [--category C] [--fresh [--since D]] [--json]
+wsc search "<query>" [--source SRC] [--limit N] [--category C] [--broad] [--no-cache]
+                     [--fresh [--since D]] [--json]
 wsc --self-test
 wsc --version
 ```
 
 `--source` is one of the names above, default `web`. `--limit` is the rows to keep, clamped to
 1..30, default 8. `--category` is `general`, `it`, `science`, `news`, `images`, `files` or `social`,
-and it means `--source web` only, because a scraper cannot be asked for a category. `--fresh`
+and it means `--source web` only, because a scraper cannot be asked for a category. `--broad`
+widens `--source web` with GitHub repos plus one extra source. `--no-cache` (or `WSC_NO_CACHE=1`)
+bypasses the 20-minute hashed local answer cache. `--fresh`
 restricts the answer to the freshness rows (Google News, BBC, SearXNG news), sorted by publication
 date; it is its own source set, so `--source` beside it is a usage error. `--since YYYY-MM-DD` is a
 floor for `--fresh`. `--json` prints the same rows as objects, one space of indent, keys in
@@ -87,8 +92,9 @@ real failure, never an empty result.
 ## Privacy
 
 Only the query leaves the machine, to whichever engine or API answers it. No key, no account, no
-cookie, no telemetry, no log file: the tool writes nothing except its one-second pacing stamp in
-`$XDG_CACHE_HOME/web/last-live`, so any shell loop over `wsc` respects one live query per second.
+cookie, no telemetry, no log file: the tool writes only its one-second pacing stamp in
+`$XDG_CACHE_HOME/web/last-live` and 20-minute FNV-1a hashed cache files (no query text in filenames
+or bodies) in `$XDG_CACHE_HOME/web/cache/`. `--no-cache` or `WSC_NO_CACHE=1` skips the cache.
 This is not anonymity: your IP talks to whichever upstream engines are enabled, and a local proxy
 does not change that. Send generic technical terms and keep private context out of a query.
 
@@ -97,7 +103,8 @@ does not change that. Send generic technical terms and keep private context out 
 The row shape is the contract. Where a choice looks odd, it is load-bearing: changing it would move
 the output, not improve it.
 
-- **`web` order.** SearXNG first; on failure or an empty answer, DDG lite, DDG html, then Bing.
+- **`web` order.** SearXNG first (+ narrow intent source in parallel); on thin answers, Mwmbl,
+  Purili, DDG lite, DDG html, then Bing, merged and ranked.
 - **One live query per second, across processes**, through the shared pace stamp above.
 - **Drift filter.** After the merge, rows with no query term in their title or url are dropped as
   soon as one on-topic row exists. With none at all the rows come back unchanged.

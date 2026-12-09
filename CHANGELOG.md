@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-09
+
+Higher local index coverage, faster warm responses, and specialist zero-credit sources over the
+same four dependencies and output contract.
+
+### Added
+
+- Local 20-minute hashed answer cache (`$XDG_CACHE_HOME/web/cache/`, `WSC_CACHE_DIR` overrides):
+  FNV-1a hashed filenames and query-free JSON bodies, depth-gated serving, lazy expiry cleanup,
+  atomic temp+rename writes, fail-open I/O, and `--no-cache` / `WSC_NO_CACHE=1` bypass.
+- Three keyless specialist JSON sources: `--source mdn` (MDN Web Docs), `--source archwiki`
+  (ArchWiki MediaWiki search), and `--source hf` (HuggingFace Hub models). `API_SOURCES` grows
+  from 14 to 17.
+- Keyless JSON web indexes (`mwmbl`, `purili`) added to the front of the web fallback chain
+  (`mwmbl -> purili -> ddg-lite -> ddg-html -> bing`), paced and drift-filtered before HTML
+  scrapers.
+- `--broad` opt-in web mode (`--source web` only): fuses SearXNG with GitHub repositories plus one
+  intent-matched specialist or Hacker News in parallel (`std::thread::scope`), spending at most one
+  GitHub search on cache misses and never replaying stale rate-limit footers on cache hits.
+- Narrow whole-word intent augmentation on plain `--source web`: automatically queries `arxiv`,
+  `mdn`, or `archwiki` in parallel with SearXNG on unambiguous domain words without spending GitHub
+  quota.
+
+### Changed
+
+- Query relaxation on SearXNG draw 2: when the first draw is short or off-topic, draw 2 strips
+  operator punctuation (`:`, `;`, `"`, `(`, `)`) and leading flag hyphens (`-euo`,
+  `--files-with-matches`) while preserving internal hyphens, merges both draws, and validates
+  against the relaxed query so valid unflagged pages are kept.
+
+### Measured
+
+- 40 labelled queries, hit at 3, cold (`--no-cache`, 2026-12-09) against the Wave 3 SearXNG set
+  (10 general engines including zero-patch `naver web` xpath, `purili`, and `duckduckgo`):
+  32/40 (80 %), 40/40 answered (100 %), 0/120 bare-root rows (0 %), 0/120 foreign-script rows
+  (0 %), 2.38 average distinct hosts in top 3, 4.05 average distinct engines confirming top 3;
+  warm cache repeat latency ~2 ms.
+- Offline suite: 106 lib + 11 bin + 24 fixture tests (141 total), 55 compiled-in `--self-test`
+  checks, clippy clean (`-D warnings`), 4 direct dependencies unchanged.
+
 ## 0.3.0 - 2026-12-09
 
 Search coverage, noise suppression, and zero-credit parallel multi-source fusion over the same
