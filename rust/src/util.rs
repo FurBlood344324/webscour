@@ -215,7 +215,30 @@ pub fn canonical_key(url: &str) -> String {
         Some(i) => (&tail[..i], &tail[i..]),
         None => (tail, ""),
     };
-    format!("{}{}{}", authority, path.trim_end_matches('/'), query)
+    let trimmed = path.trim_end_matches('/');
+    if let Some(qid) = stack_exchange_question_id(authority, trimmed) {
+        return format!("{}/questions/{}", authority, qid);
+    }
+    format!("{}{}{}", authority, trimmed, query)
+}
+
+fn stack_exchange_question_id<'a>(host: &str, path: &'a str) -> Option<&'a str> {
+    let is_se = matches!(
+        host,
+        "stackoverflow.com" | "serverfault.com" | "superuser.com" | "askubuntu.com"
+    ) || host.ends_with(".stackexchange.com");
+    if !is_se {
+        return None;
+    }
+    let rest = path
+        .strip_prefix("/questions/")
+        .or_else(|| path.strip_prefix("/q/"))?;
+    let id = rest.split('/').next()?;
+    if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+        Some(id)
+    } else {
+        None
+    }
 }
 
 /// How cleanly a row states itself: `https` is the scheme the page really has, and a snippet or
@@ -884,6 +907,15 @@ pub struct Coverage {
     pub distinct: usize,
 }
 
+/// Exact substring match for short words, or a 5-character stem prefix for 6+ char ASCII words
+/// (`dependency`/`dependencies`, `cancel`/`cancellation`, `migrate`/`migrations`).
+fn term_matches(blob: &str, word: &str) -> bool {
+    if blob.contains(word) {
+        return true;
+    }
+    word.is_ascii() && word.len() >= 6 && blob.contains(&word[..5])
+}
+
 /// The coverage of a row: distinct query terms in the title or the url (strong), and distinct
 /// query terms anywhere at all (total).
 pub fn coverage(query: &str, row: &crate::row::Row) -> Coverage {
@@ -897,11 +929,11 @@ pub fn coverage(query: &str, row: &crate::row::Row) -> Coverage {
     let mut strong = 0;
     let mut total = 0;
     for word in &words {
-        let in_strong = title.contains(word.as_str()) || url.contains(word.as_str());
+        let in_strong = term_matches(&title, word) || term_matches(&url, word);
         if in_strong {
             strong += 1;
         }
-        if in_strong || snippet.contains(word.as_str()) {
+        if in_strong || term_matches(&snippet, word) {
             total += 1;
         }
     }
@@ -912,10 +944,28 @@ pub fn coverage(query: &str, row: &crate::row::Row) -> Coverage {
     }
 }
 
-/// The exact-phrase bonus: two query terms written next to each other in the title is the
-/// strongest thing a lexical match can say, and the whole query as typed, in the title or in
-/// the snippet, is a little stronger still. Kept small on purpose: it breaks a tie, it does not
-/// decide a draw.
+/// Exact project host match: a host label equal to a non-stopword query term (or a canonical
+/// project suffix like `-scm`, `-lang`, `lang`, `project`), distinguishing `sqlite.org` and
+/// `docs.docker.com` from SEO clone domains like `sqlitebuilder.com` or `dockerbuild.com`.
+fn host_exact_subject(url: &str, words: &[String]) -> bool {
+    let host = host_of(url);
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    host.split('.').any(|label| {
+        words.iter().any(|t| {
+            if HOST_STOPWORDS.contains(&t.as_str()) {
+                return false;
+            }
+            label == t.as_str()
+                || label == format!("{}-scm", t)
+                || label == format!("{}-lang", t)
+                || label == format!("{}lang", t)
+                || label == format!("{}project", t)
+        })
+    })
+}
+
+/// The exact-phrase bonus: capped at +2 so keyword-stuffed titles act as a tiebreak rather than
+/// overriding canonical documentation evidence.
 fn phrase_bonus(query: &str, row: &crate::row::Row) -> i32 {
     let words = query_terms(query);
     if words.len() < 2 {
@@ -923,16 +973,17 @@ fn phrase_bonus(query: &str, row: &crate::row::Row) -> i32 {
     }
     let title = row.title.to_lowercase();
     let mut bonus = 0;
-    for pair in words.windows(2) {
-        if title.contains(&format!("{} {}", pair[0], pair[1])) {
-            bonus += 2;
-        }
+    if words
+        .windows(2)
+        .any(|pair| title.contains(&format!("{} {}", pair[0], pair[1])))
+    {
+        bonus += 1;
     }
     let phrase = query.trim().to_lowercase();
     if phrase.chars().count() >= 3
         && (title.contains(&phrase) || row.snippet.to_lowercase().contains(&phrase))
     {
-        bonus += 2;
+        bonus += 1;
     }
     bonus
 }
@@ -963,11 +1014,24 @@ fn script_penalty(query: &str, row: &crate::row::Row) -> i32 {
     }
 }
 
-/// Everything a row is worth: the documentation evidence (already damped on a comparison
-/// question), the exact-phrase bonus, and the two noise penalties. The coverage is not in here:
-/// it decides the band [`rank`] sorts in before this score is read.
+/// Everything a row is worth in one additive score: lexical term coverage (`2 * strong + weak`),
+/// coverage-gated documentation evidence (`rank_score * 2`, gated to 0 when a multi-term query
+/// only matched a single term), exact project-host bonus (`+3`), capped phrase tiebreak, and the
+/// two noise penalties.
 pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
-    rank_score(query, &row.url)
+    let cov = coverage(query, row);
+    let coverage_pts = (cov.strong as i32) * 2 + ((cov.total - cov.strong) as i32);
+    let raw_doc = rank_score(query, &row.url);
+    let gated = cov.distinct >= 2 && cov.total <= 1 && raw_doc > 0;
+    let doc_pts = if gated { raw_doc.min(2) } else { raw_doc * 2 };
+    let exact_bonus = if !gated && !comparison_intent(query) && host_exact_subject(&row.url, &query_terms(query)) {
+        3
+    } else {
+        0
+    };
+    coverage_pts
+        + doc_pts
+        + exact_bonus
         + phrase_bonus(query, row)
         + bare_root_penalty(query, row)
         + script_penalty(query, row)
@@ -976,59 +1040,26 @@ pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
 /// How many top rows one host may hold before the other hosts in the draw get their turn.
 pub const DIVERSITY_PER_HOST: usize = 2;
 
-/// Rank a draw: coverage first, then the evidence, then diversity.
-///
-/// The coverage gate is the answer to a docs host burying a better page. Within one draw the
-/// rows carrying more distinct query terms come first, so on `django migrations squash` the
-/// front page of `docs.djangoproject.com/` (only `django`) and its `topics/install/` page can no
-/// longer outrank `topics/migrations/` (both `django` and `migrations`), however strong the host
-/// evidence is. The two bands say where a term was found: the title and the url are the strong
-/// one, a snippet alone the weak one.
-///
-/// Inside a band the damped evidence decides, exactly as [`rank_score`] says.
-///
-/// The second band is the all-or-majority bonus taken as an order instead of as a score: a row
-/// covering every term comes before one covering most of them, and one covering most before one
-/// covering a few. That is finer than the bonus alone, which is why it is a band and not a
-/// handful of points that a host rule could outbid.
-///
-/// The noise rules are tiers, not points. The front page of a platform host (`github.com/`,
-/// `velog.io/`, `docs.example.org/`) loses its place as soon as the draw carries one deep page,
-/// while the official homepage of a project (`djangoproject.com/`, `nextjs.org/`) is a page the
-/// query may well have named: it competes through [`bare_root_penalty`] and keeps its sorted
-/// place instead of being demoted. A row written in another script loses its place as soon as
-/// the draw carries one that matches the query. Both demoted kinds keep their sorted order at
-/// the back rather than being dropped. One host may hold [`DIVERSITY_PER_HOST`] rows in the
-/// primary tier; the rest follow after the other hosts' best rows, so a single host cannot
-/// swallow the top slots.
+/// Rank a draw by additive hybrid score (lexical coverage + coverage-gated documentation
+/// evidence + exact project host + noise penalties), then apply per-host diversity and demote
+/// platform bare roots and mismatched scripts when cleaner rows exist.
 ///
 /// The sort is stable, so a draw with nothing to say about itself keeps the order the engine
 /// gave, and the three tiers are stable as well.
 pub fn rank(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
-    // The same term set the coverage band and the phrase bonus read, so `aws gpu` and `sql wal`
-    // are multi-term queries here too and not only in the score.
     let multi_term = query_terms(query).len() >= 2;
     let has_deep = rows.iter().any(|r| !is_bare_root(&r.url));
     let has_clean = rows.iter().any(|r| !script_mismatch(query, r));
-    let mut scored: Vec<(Coverage, i32, crate::row::Row)> = rows
+    let mut scored: Vec<(i32, crate::row::Row)> = rows
         .into_iter()
-        .map(|r| {
-            let band = coverage(query, &r);
-            let score = row_score(query, &r);
-            (band, score, r)
-        })
+        .map(|r| (row_score(query, &r), r))
         .collect();
-    scored.sort_by(|a, b| {
-        b.0.strong
-            .cmp(&a.0.strong)
-            .then(b.0.total.cmp(&a.0.total))
-            .then(b.1.cmp(&a.1))
-    });
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut primary: Vec<crate::row::Row> = Vec::new();
     let mut overflow: Vec<crate::row::Row> = Vec::new();
     let mut demoted: Vec<crate::row::Row> = Vec::new();
     let mut per_host: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for (_, _, row) in scored {
+    for (_, row) in scored {
         let bare = multi_term
             && has_deep
             && is_bare_root(&row.url)
