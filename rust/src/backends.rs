@@ -751,12 +751,22 @@ pub fn decompose_query(query: &str) -> Vec<String> {
     } else {
         if query.split_whitespace().count() >= 5 {
             // The longest terms are the ones that carry the subject: grammar words and the
-            // short glue around them are what a long question has too many of. They are joined
-            // in the order the question wrote them, so the angle still reads as a phrase.
-            let mut longest = util::query_terms(query);
+            // short glue around them are what a long question has too many of. Tokenize on
+            // Unicode word boundaries so Turkish and other non-ASCII words stay intact.
+            let mut words: Vec<String> = Vec::new();
+            for raw in query.split_whitespace() {
+                let w = raw.trim_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '+' | '-')));
+                if w.chars().count() >= 3 {
+                    let lower = w.to_lowercase();
+                    if !words.iter().any(|seen| seen.to_lowercase() == lower) {
+                        words.push(w.to_string());
+                    }
+                }
+            }
+            let mut longest = words.clone();
             longest.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
             longest.truncate(4);
-            let keep: Vec<String> = util::query_terms(query)
+            let keep: Vec<String> = words
                 .into_iter()
                 .filter(|t| longest.contains(t))
                 .collect();
@@ -815,33 +825,44 @@ pub const RRF_BAND: f64 = 1000.0;
 /// bare root and a row in another script are demoted and no host holds more than
 /// [`util::DIVERSITY_PER_HOST`] of the primary slots.
 pub fn rrf_merge(query: &str, angle_draws: Vec<Vec<Row>>, limit: usize) -> Vec<Row> {
-    let mut scores: HashMap<String, f64> = HashMap::new();
     let mut merged: Vec<Row> = Vec::new();
     for draw in &angle_draws {
-        for (rank, row) in draw.iter().enumerate() {
-            if row.url.is_empty() {
-                continue;
+        for row in draw {
+            if !row.url.is_empty() && !util::canonical_key(&row.url).is_empty() {
+                merged.push(row.clone());
             }
-            let key = util::canonical_key(&row.url);
-            if key.is_empty() {
-                continue;
-            }
-            *scores.entry(key).or_insert(0.0) += 1.0 / (RRF_K + (rank as f64 + 1.0));
-            merged.push(row.clone());
         }
     }
     if merged.is_empty() {
         return Vec::new();
     }
-    // One row per page is the dedupe rule the plain route already uses, so the fused answer
-    // cannot disagree with it: the cleaner spelling wins, the tracking tail goes, and every
-    // angle that found the page stays in `engines`.
+    // One row per page (dedupe), then one row per locale/version clone family, keeping the
+    // mapping from every input canonical URL to its surviving family index so RRF scores sum
+    // across collapsed clones and each draw contributes at most once per family.
     let rows = util::dedupe(merged);
-    let band: HashMap<String, i32> = scores
+    let (rows, group_of) = util::collapse_clones_groups(query, rows);
+    let mut family_scores = vec![0.0_f64; rows.len()];
+    for draw in &angle_draws {
+        let mut seen_in_draw: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for (rank, row) in draw.iter().enumerate() {
+            let key = util::canonical_key(&row.url);
+            if let Some(&g) = group_of.get(&key) {
+                if seen_in_draw.insert(g) {
+                    family_scores[g] += 1.0 / (RRF_K + (rank as f64 + 1.0));
+                }
+            }
+        }
+    }
+    let band: HashMap<String, i32> = rows
         .iter()
-        .map(|(key, score)| (key.clone(), (score * RRF_BAND).round() as i32))
+        .enumerate()
+        .map(|(g, row)| {
+            (
+                util::canonical_key(&row.url),
+                (family_scores[g] * RRF_BAND).round() as i32,
+            )
+        })
         .collect();
-    let rows = util::collapse_clones(query, rows);
     let rows = util::rank_with(query, rows, |row| {
         band.get(&util::canonical_key(&row.url))
             .copied()
@@ -1499,5 +1520,54 @@ mod tests {
             ],
             "a fused draw let one host take every primary slot"
         );
+    }
+
+    #[test]
+    fn rrf_sums_across_collapsed_clones_and_dedupes_within_one_draw() {
+        // Angles 1 and 2 find the older 6.0 docs at rank 0; Angle 3 finds the newer 6.1 docs at
+        // rank 2 while a rival sits at rank 0 in Angle 3 only. After clone collapse picks 6.1,
+        // it must inherit the combined RRF score of all three angles and beat the rival.
+        let rival = Row::raw(
+            "Django migrations squash guide",
+            "https://rival.example/django-migrations-squash",
+            "django migrations squash",
+        );
+        let v60 = Row::raw(
+            "Migrations",
+            "https://docs.djangoproject.com/en/6.0/topics/migrations/",
+            "squash",
+        );
+        let v61 = Row::raw(
+            "Migrations",
+            "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+            "squash",
+        );
+        let a1 = vec![v60.clone()];
+        let a2 = vec![v60.clone()];
+        // Rival is duplicated inside Angle 3 (two URL spellings); it must only score once.
+        let rival_dup = Row::raw(
+            "Django migrations squash guide",
+            "https://rival.example/django-migrations-squash?utm_source=x",
+            "django migrations squash",
+        );
+        let a3 = vec![rival.clone(), rival_dup, v61.clone()];
+        let got = rrf_merge("django migrations squash", vec![a1, a2, a3], 5);
+        assert_eq!(got[0].url, v61.url);
+    }
+
+    #[test]
+    fn decompose_preserves_turkish_unicode_words() {
+        let angles = decompose_query("docker imaj katmanları nasıl çalışır öğrenelim");
+        assert!(angles.len() >= 2);
+        assert!(
+            angles[1].contains("katmanları") && angles[1].contains("çalışır"),
+            "Turkish words were mangled: {:?}",
+            angles
+        );
+    }
+
+    #[test]
+    fn rfc_number_accepts_hyphenated_form() {
+        assert_eq!(sources::rfc_number("rfc-9438 cubic").as_deref(), Some("9438"));
     }
 }

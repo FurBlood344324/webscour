@@ -675,7 +675,7 @@ pub fn parse_man(doc: &Value) -> Vec<Row> {
     let mut out = Vec::new();
     for r in get_arr(doc, "results") {
         let url = get_str(r, "url").trim();
-        if !url.starts_with("http") {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
             continue;
         }
         let name = get_str(r, "name").trim();
@@ -1068,6 +1068,7 @@ pub fn rfc_number(query: &str) -> Option<String> {
         .collect();
     for (i, word) in words.iter().enumerate() {
         if let Some(rest) = word.strip_prefix("rfc") {
+            let rest = rest.strip_prefix('-').unwrap_or(rest);
             if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
                 return Some(rest.to_string());
             }
@@ -1628,8 +1629,9 @@ fn gather(answers: Vec<Answer>, query: &str, limit: usize) -> (Vec<Row>, Option<
 /// rate-limit footer when that call answered.
 pub fn research(query: &str, limit: usize) -> (Vec<Row>, Option<String>) {
     let depth = bundle_depth(limit);
+    let arxiv_query = clean_arxiv_query(query);
     let answers = std::thread::scope(|scope| {
-        let h_arxiv = scope.spawn(|| Answer::plain("arxiv", arxiv_search(query, depth)));
+        let h_arxiv = scope.spawn(|| Answer::plain("arxiv", arxiv_search(&arxiv_query, depth)));
         let h_openalex = scope.spawn(|| Answer::plain("openalex", openalex(query, depth)));
         let h_crossref = scope.spawn(|| Answer::plain("crossref", crossref(query, depth)));
         let h_github = scope.spawn(|| github_answer(query, depth));
