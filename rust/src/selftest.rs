@@ -6,6 +6,7 @@
 //! `tests/fixtures_test.rs` reads, so the two paths cannot describe different payloads.
 
 use crate::backends;
+use crate::cache;
 use crate::html;
 use crate::net;
 use crate::row::Row;
@@ -36,6 +37,11 @@ pub const FIX_DEVTO: &str = include_str!("../tests/fixtures/devto.json");
 pub const FIX_WAYBACK: &str = include_str!("../tests/fixtures/wayback.json");
 pub const FIX_RSS: &str = include_str!("../tests/fixtures/rss.xml");
 pub const FIX_ATOM: &str = include_str!("../tests/fixtures/atom.xml");
+pub const FIX_MDN: &str = include_str!("../tests/fixtures/mdn.json");
+pub const FIX_ARCHWIKI: &str = include_str!("../tests/fixtures/archwiki.json");
+pub const FIX_HF: &str = include_str!("../tests/fixtures/hf.json");
+pub const FIX_MWMBL: &str = include_str!("../tests/fixtures/mwmbl.json");
+pub const FIX_PURILI: &str = include_str!("../tests/fixtures/purili.json");
 
 fn json(text: &str) -> serde_json::Value {
     serde_json::from_str(text).expect("fixture is valid JSON")
@@ -87,6 +93,14 @@ fn checks() -> Vec<Check> {
         ("crates", crates),
         ("devto", devto),
         ("wayback", wayback),
+        ("mdn docs", mdn_docs),
+        ("arch wiki", arch_wiki),
+        ("hugging face", hugging_face),
+        ("mwmbl index", mwmbl_index),
+        ("purili index", purili_index),
+        ("query relaxation", query_relaxation),
+        ("intent sources", intent_sources),
+        ("answer cache", answer_cache),
         ("rss dates", rss),
         ("rss outlet dedupe", rss_outlet),
         ("atom feed", atom_feed),
@@ -515,6 +529,159 @@ fn wayback() -> Result<(), String> {
     let r = sources::parse_wayback(&json(FIX_WAYBACK));
     want(r[0].url.contains("/20261113195909id_/"), || r[0].url.clone())?;
     want(r[0].published.as_deref() == Some("2026-11-13"), || format!("{:?}", r[0].published))
+}
+
+fn mdn_docs() -> Result<(), String> {
+    let r = sources::parse_mdn(&json(FIX_MDN));
+    want(r.len() == 2, || format!("{} rows", r.len()))?;
+    want(
+        r[0].url == "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Grid_layout",
+        || r[0].url.clone(),
+    )?;
+    want(r[1].title == "grid CSS property", || r[1].title.clone())
+}
+
+fn arch_wiki() -> Result<(), String> {
+    let r = sources::parse_archwiki(&json(FIX_ARCHWIKI));
+    want(r[0].url == "https://wiki.archlinux.org/title/Systemd", || r[0].url.clone())?;
+    want(r[1].url.ends_with("/Systemd/Journal"), || r[1].url.clone())?;
+    want(!r[0].snippet.contains("span"), || r[0].snippet.clone())
+}
+
+fn hugging_face() -> Result<(), String> {
+    let r = sources::parse_hf(&json(FIX_HF));
+    want(r.len() == 2, || format!("{} rows", r.len()))?;
+    want(
+        r[0].url == "https://huggingface.co/meta-llama/Meta-Llama-3-8B-Instruct",
+        || r[0].url.clone(),
+    )?;
+    want(
+        r[0].snippet.contains("580023 downloads") && r[0].snippet.contains("6949 likes"),
+        || r[0].snippet.clone(),
+    )
+}
+
+fn mwmbl_index() -> Result<(), String> {
+    let r = sources::parse_mwmbl(&json(FIX_MWMBL));
+    want(r.len() == 3, || format!("{} rows", r.len()))?;
+    want(r[0].url.starts_with("https://users.rust-lang.org/"), || r[0].url.clone())?;
+    want(
+        r[0].title.contains("Rust") && r[0].title.contains("serde"),
+        || r[0].title.clone(),
+    )?;
+    want(r[0].snippet.is_empty(), || "an empty extract became text".into())?;
+    want(r[1].snippet.contains("[package]"), || r[1].snippet.clone())
+}
+
+fn purili_index() -> Result<(), String> {
+    let r = sources::parse_purili(&json(FIX_PURILI));
+    want(r.len() == 3, || format!("{} rows", r.len()))?;
+    want(r[2].url == "https://docs.rs/serde/1.0.168/serde", || r[2].url.clone())?;
+    want(r[0].snippet.contains("REPL"), || r[0].snippet.clone())
+}
+
+fn query_relaxation() -> Result<(), String> {
+    // a flag token loses its hyphens and nothing else
+    want(
+        backends::relax_query("bash set -euo pipefail").as_deref() == Some("bash set euo pipefail"),
+        || format!("{:?}", backends::relax_query("bash set -euo pipefail")),
+    )?;
+    want(
+        backends::relax_query("rg --files-with-matches").as_deref()
+            == Some("rg files-with-matches"),
+        || format!("{:?}", backends::relax_query("rg --files-with-matches")),
+    )?;
+    want(
+        backends::relax_query("python: (asyncio)").as_deref() == Some("python asyncio"),
+        || format!("{:?}", backends::relax_query("python: (asyncio)")),
+    )?;
+    // a query with nothing to relax is not rewritten
+    want(
+        backends::relax_query("django migrations squash").is_none(),
+        || "a clean query was relaxed".into(),
+    )?;
+    want(backends::relax_query("-- -").is_none(), || {
+        "a query of flags became empty text".into()
+    })
+}
+
+fn intent_sources() -> Result<(), String> {
+    want(
+        backends::augment_sources("bash set -euo pipefail", false).is_empty(),
+        || "a shell incantation asked a specialist".into(),
+    )?;
+    want(
+        backends::augment_sources("transformer paper", false) == vec!["arxiv"],
+        || format!("{:?}", backends::augment_sources("transformer paper", false)),
+    )?;
+    want(
+        backends::augment_sources("CSS flexbox gap", false) == vec!["mdn"],
+        || format!("{:?}", backends::augment_sources("CSS flexbox gap", false)),
+    )?;
+    want(
+        backends::augment_sources("systemd journalctl", false) == vec!["archwiki"],
+        || format!("{:?}", backends::augment_sources("systemd journalctl", false)),
+    )?;
+    // whole words only: scss is not css
+    want(
+        backends::augment_sources("scss nesting", false).is_empty(),
+        || "scss was read as css".into(),
+    )?;
+    // at most one source, first match wins
+    want(
+        backends::augment_sources("css systemd paper", false) == vec!["arxiv"],
+        || "more than one source was added".into(),
+    )?;
+    // broad always adds github plus one more
+    want(
+        backends::augment_sources("css grid", true) == vec!["github", "mdn"],
+        || format!("{:?}", backends::augment_sources("css grid", true)),
+    )?;
+    want(
+        backends::augment_sources("how to cook rice", true) == vec!["github", "hn"],
+        || format!("{:?}", backends::augment_sources("how to cook rice", true)),
+    )
+}
+
+fn answer_cache() -> Result<(), String> {
+    // An isolated directory under the system temp dir: the check never reads the caller's cache
+    // and never leaves a file in it.
+    let dir = std::env::temp_dir().join(format!("wsc-selftest-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let key = cache::Key {
+        source: "web",
+        category: "",
+        broad: false,
+        query: "asyncio cancellation",
+    };
+    let rows = vec![Row::raw(
+        "Asyncio",
+        "https://docs.example.org/asyncio/",
+        "cancel a task",
+    )];
+    cache::put(&dir, &key, &cache::Entry::new(5, rows.clone(), None));
+    let hit = cache::get(&dir, &key, 5);
+    want(hit.as_ref().is_some_and(|h| h.rows == rows), || {
+        "a written entry was missed".into()
+    })?;
+    // a stale entry is a miss, and the file does not stay behind
+    cache::put_at(&dir, &key, &cache::Entry::new(5, rows, None), 0);
+    want(
+        cache::get_at(&dir, &key, 5, cache::TTL_SECONDS).is_none(),
+        || "an expired entry answered".into(),
+    )?;
+    // the file name carries no query word
+    let name = cache::path(&dir, &key)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    want(!name.contains("asyncio"), || {
+        format!("the query reached the file name: {}", name)
+    })?;
+    let _ = std::fs::remove_dir_all(&dir);
+    want(cache::off_flag(false, Some("1")), || {
+        "1 did not switch the cache off".into()
+    })
 }
 
 fn rss() -> Result<(), String> {

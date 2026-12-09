@@ -90,6 +90,55 @@ fn discourse_fixture_builds_the_topic_url_and_finds_the_blurb() {
 }
 
 #[test]
+fn the_specialist_fixtures_answer_with_the_page_that_defines_the_thing() {
+    let mdn = sources::parse_mdn(&json("mdn.json"));
+    assert_eq!(mdn.len(), 2);
+    assert_eq!(
+        mdn[0].url,
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Grid_layout"
+    );
+    assert!(mdn[0].snippet.contains("grid layout module"));
+    assert!(mdn[1].title.contains("grid CSS property"));
+
+    let arch = sources::parse_archwiki(&json("archwiki.json"));
+    assert_eq!(arch[0].url, "https://wiki.archlinux.org/title/Systemd");
+    // a subpage keeps its slash: Systemd/Journal is a title, not a path to escape
+    assert_eq!(arch[1].url, "https://wiki.archlinux.org/title/Systemd/Journal");
+    assert!(!arch[0].snippet.contains("span"), "highlight markup survived");
+
+    let hf = sources::parse_hf(&json("hf.json"));
+    assert_eq!(hf.len(), 2);
+    assert_eq!(
+        hf[0].snippet,
+        "text-generation \u{b7} 580023 downloads \u{b7} 6949 likes"
+    );
+    assert_eq!(hf[0].url, "https://huggingface.co/meta-llama/Meta-Llama-3-8B-Instruct");
+}
+
+#[test]
+fn the_two_json_indexes_are_parsed_and_asked_before_the_scrapers() {
+    let mwmbl = sources::parse_mwmbl(&json("mwmbl.json"));
+    assert_eq!(mwmbl.len(), 3);
+    assert_eq!(
+        mwmbl[0].title,
+        "Rust serde How deserialize xml \"weird\" lists? - help - The Rust \u{2026}"
+    );
+    assert!(mwmbl[0].snippet.is_empty(), "an empty extract invented text");
+    assert!(mwmbl[1].snippet.contains("[package]"));
+
+    let purili = sources::parse_purili(&json("purili.json"));
+    assert_eq!(purili.len(), 3);
+    assert_eq!(purili[2].url, "https://docs.rs/serde/1.0.168/serde");
+    assert!(purili[0].snippet.contains("REPL"));
+
+    // the pinned order: the two JSON indexes are asked before any page is scraped
+    assert_eq!(
+        backends::WEB_FALLBACKS,
+        ["mwmbl", "purili", "ddg-lite", "ddg-html", "bing"]
+    );
+}
+
+#[test]
 fn every_keyless_fixture_carries_the_fact_a_reader_searches_for() {
     let w = sources::parse_wikipedia(&json("wikipedia.json"));
     assert_eq!(w[0].url, "https://en.wikipedia.org/wiki/Transformer_(deep_learning)");

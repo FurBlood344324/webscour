@@ -1,0 +1,18 @@
+{
+ "documents": [
+  {
+   "mdn_url": "/en-US/docs/Web/CSS/Guides/Grid_layout",
+   "title": "CSS grid layout",
+   "summary": "The CSS grid layout module excels at dividing a page into major regions or defining the relationship in terms of size, position, and layering between parts of a control built from HTML primitives.",
+   "locale": "en-us",
+   "slug": "web/css/guides/grid_layout"
+  },
+  {
+   "mdn_url": "/en-US/docs/Web/CSS/Reference/Properties/grid",
+   "title": "grid CSS property",
+   "summary": "The grid CSS shorthand property sets all of the explicit and implicit grid properties in a single declaration.",
+   "locale": "en-us",
+   "slug": "web/css/reference/properties/grid"
+  }
+ ]
+}

@@ -1,6 +1,6 @@
 //! `wsc`: one verb, `search`, and the two housekeeping flags.
 //!
-//! The argv parser is hand-rolled on purpose. There is exactly one verb with six flags; a
+//! The argv parser is hand-rolled on purpose. There is exactly one verb with eight flags; a
 //! derive-based parser would be a dependency and a proc-macro compile for a `match` loop, and
 //! the exit codes are the contract (`0` answered, `2` usage or no answer, `1` help with no
 //! verb). Keeping them literal keeps them checkable.
@@ -8,6 +8,7 @@
 use std::io::Write;
 
 use webscour::backends;
+use webscour::cache;
 use webscour::net::{self, FetchError};
 use webscour::row::Row;
 use webscour::search;
@@ -19,20 +20,27 @@ type GhSearch = fn(&str, usize) -> Result<(Vec<Row>, Option<String>), FetchError
 
 const MAIN_DOC: &str = "wsc - keyless search from the command line, with small output. Linux.
 
-    wsc search \"<query>\" [--source SRC] [--limit N] [--category C] [--fresh [--since D]] [--json]
+    wsc search \"<query>\" [--source SRC] [--limit N] [--category C] [--fresh [--since D]]
+                        [--broad] [--no-cache] [--json]
     wsc --self-test
     wsc --version
 
 `--source` is one of web, github, so, hn, arxiv, research, code, discourse:<base>,
 rss:<feed-url>, or a keyless API source:
 wikipedia, openalex, crossref, arxiv-api, europepmc, pubmed, pypi, npm, crates, devto, wayback,
-googlenews, bbc. `research` fuses arXiv, OpenAlex, Crossref and GitHub repositories in parallel;
-`code` fuses GitHub repositories, Stack Overflow and Hacker News in parallel. `--fresh` restricts
-to the freshness rows (Google News, BBC, SearXNG news) and sorts by publication date.
+mdn, archwiki, hf, googlenews, bbc. `research` fuses arXiv, OpenAlex, Crossref and GitHub
+repositories in parallel; `code` fuses GitHub repositories, Stack Overflow and Hacker News in
+parallel. `--fresh` restricts to the freshness rows (Google News, BBC, SearXNG news) and sorts
+by publication date.
 
 `--source web` asks a LOCAL SearXNG (127.0.0.1:8888, WEBSEARCH_SEARXNG overrides) first and
-falls back to DuckDuckGo lite, DuckDuckGo html and Bing, in that order. At most one live web
-query runs per second, across processes. Output is the answer: stderr carries failures only.";
+falls back to Mwmbl, Purili, DuckDuckGo lite, DuckDuckGo html and Bing, in that order. At most
+one live web query runs per second, across processes. When the query names a subject, one
+specialist source (arXiv, MDN or the Arch wiki) is asked beside it in parallel, which costs no
+latency. `--broad` (with `--source web` only) asks GitHub repositories, Hacker News or that
+specialist source as well. An answer is cached for 20 minutes under $XDG_CACHE_HOME/web/cache;
+`--no-cache` or WSC_NO_CACHE=1 skips the cache. Output is the answer: stderr carries failures
+only.";
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -84,6 +92,8 @@ struct SearchArgs {
     since: String,
     json: bool,
     verbose: bool,
+    broad: bool,
+    no_cache: bool,
 }
 
 fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
@@ -109,6 +119,8 @@ fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
         since: String::new(),
         json: false,
         verbose: false,
+        broad: false,
+        no_cache: false,
     };
     let mut i = 0;
     while i < argv.len() {
@@ -133,6 +145,8 @@ fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
             "--category" => a.category = take("--category")?,
             "--since" => a.since = take("--since")?,
             "--fresh" => a.fresh = true,
+            "--broad" => a.broad = true,
+            "--no-cache" => a.no_cache = true,
             "--json" => a.json = true,
             "-v" | "--verbose" => a.verbose = true,
             "-h" | "--help" => {
@@ -184,16 +198,61 @@ fn cmd_search(argv: &[String]) -> i32 {
         }
     }
 
+    // `--broad` is the one route that spends a GitHub search unasked, so its limits are settled
+    // before any request and before the cache: a flag combination is a usage error, not a
+    // cheaper run of the same thing.
+    if a.broad {
+        if a.source != "web" {
+            eprintln!("search: --broad only applies to --source web");
+            return 2;
+        }
+        if a.fresh {
+            eprintln!("search: --broad and --fresh ask different questions; drop one");
+            return 2;
+        }
+        if !a.category.is_empty() {
+            eprintln!("search: --broad and --category cannot be combined");
+            return 2;
+        }
+    }
+
+    if a.fresh && a.source != "web" {
+        eprintln!(
+            "search: --fresh is its own source set; drop --source {:?}",
+            a.source
+        );
+        return 2;
+    }
+
+    // A category is a SearXNG parameter and nothing else, so any other source is a usage error
+    // rather than a flag that is quietly ignored.
+    if a.source != "web" && !a.category.is_empty() {
+        eprintln!("search: --category only applies to --source web (SearXNG)");
+        return 2;
+    }
+
+    // The web route keys its own cache inside `web_search`, because only that route knows what a
+    // broad answer is. The keyless API table is keyed here. A fusion is never cached: its answer
+    // carries a live GitHub rate-limit footer, and a cached footer would be a stale number.
+    let cache_key = cache::Key {
+        source: &a.source,
+        category: &a.category,
+        broad: a.broad,
+        query: &a.query,
+    };
+    let cacheable = !a.fresh && sources::fetcher(&a.source).is_some() && !cache::off(a.no_cache);
+    let hit = if cacheable {
+        cache::get(&cache::dir(), &cache_key, a.limit)
+    } else {
+        None
+    };
+    if let Some(hit) = hit {
+        return finish(&a, &hit.rows, &hit.note);
+    }
+
     let mut results: Vec<Row> = Vec::new();
 
     if a.fresh {
-        if a.source != "web" {
-            eprintln!(
-                "search: --fresh is its own source set; drop --source {:?}",
-                a.source
-            );
-            return 2;
-        }
         let verbose = a.verbose;
         results = sources::fresh(
             &a.query,
@@ -209,21 +268,22 @@ fn cmd_search(argv: &[String]) -> i32 {
         return finish(&a, &results, &note);
     }
 
-    // A category is a SearXNG parameter and nothing else, so any other source is a usage error
-    // rather than a flag that is quietly ignored.
-    if a.source != "web" && !a.category.is_empty() {
-        eprintln!("search: --category only applies to --source web (SearXNG)");
-        return 2;
-    }
-
     match a.source.as_str() {
         "web" => {
             // A category is a SearXNG parameter and nothing else, so a categorised query has no
-            // scraper fallback: DDG lite cannot be asked for `it` or `news`, and pretending
-            // otherwise answers a different question than the one asked.
-            results = backends::web_search(&a.query, a.limit, &a.category, a.verbose, &mut |line| {
-                eprintln!("{}", line)
-            });
+            // fallback: DDG lite cannot be asked for `it` or `news`, and pretending otherwise
+            // answers a different question than the one asked.
+            let (rows, footer) = backends::web_search(
+                &a.query,
+                a.limit,
+                &a.category,
+                a.broad,
+                a.no_cache,
+                a.verbose,
+                &mut |line| eprintln!("{}", line),
+            );
+            results = rows;
+            note = footer;
         }
         "github" => {
             // `left` is only set by a call that answered, and the last one printed wins: a
@@ -301,6 +361,16 @@ fn cmd_search(argv: &[String]) -> i32 {
                 }
             }
         }
+    }
+
+    // Only an answer is worth keeping: an empty draw is a closed door, and the next call should
+    // knock again rather than read the door for twenty minutes.
+    if cacheable && !results.is_empty() {
+        cache::put(
+            &cache::dir(),
+            &cache_key,
+            &cache::Entry::new(a.limit, results.clone(), note.clone()),
+        );
     }
 
     if results.is_empty() {
@@ -416,5 +486,29 @@ mod tests {
             assert!(sources::fetcher(name).is_none());
         }
         assert_eq!(run(&args(&["search", "x", "--source", "reserch"])), 2);
+    }
+
+    #[test]
+    fn broad_parses_and_is_refused_outside_the_plain_web_route() {
+        let a = parse_search(&args(&["x", "--broad"])).unwrap();
+        assert!(a.broad);
+        assert_eq!(a.source, "web", "--broad changed the source");
+        // Every refusal is decided from argv, before a request, so these are offline exits.
+        let cases: [&[&str]; 3] = [
+            &["search", "x", "--source", "hn", "--broad"],
+            &["search", "x", "--broad", "--fresh"],
+            &["search", "x", "--broad", "--category", "it"],
+        ];
+        for list in cases {
+            assert_eq!(run(&args(list)), 2, "{:?} was accepted", list);
+        }
+    }
+
+    #[test]
+    fn the_cache_flag_parses_and_a_near_miss_stays_a_typo() {
+        assert!(parse_search(&args(&["x", "--no-cache"])).unwrap().no_cache);
+        assert!(parse_search(&args(&["x", "--no-cache", "--broad"])).unwrap().broad);
+        assert!(!parse_search(&args(&["x"])).unwrap().no_cache);
+        assert!(parse_search(&args(&["x", "--cache"])).is_err());
     }
 }

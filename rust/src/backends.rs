@@ -1,19 +1,22 @@
-//! The web backend: a local SearXNG first, then the three scrapers, and the pacing around them.
+//! The web backend: a local SearXNG first, then the keyless fallbacks, and the pacing around them.
 //!
-//! SearXNG is one loopback call, so it is cheap and it is first. When it is down or answers
-//! nothing, the scrapers run in a fixed order - DDG lite, DDG html, Bing - because that is
-//! the order someone actually got a page from, and the first one that answers ends the chain.
-//! A circuit that silently skipped a backend would report an empty web instead of a closed door,
-//! so each failure is one line on stderr.
+//! SearXNG is one loopback call, so it is cheap and it is first. When the query names a subject a
+//! specialist source answers, that source is asked beside it in the same second. When the answer
+//! is down or thin, the fallbacks run in a fixed order - Mwmbl, Purili, DDG lite, DDG html, Bing -
+//! and the chain stops as soon as the answer is no longer thin. `--broad` is the opt-in route that
+//! also spends a GitHub search, in parallel. A circuit that silently skipped a backend would
+//! report an empty web instead of a closed door, so each failure is one line on stderr.
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::cache;
 use crate::html;
 use crate::net::{self, FetchError, Response, UA, ARCHIVE_UA};
 use crate::row::Row;
+use crate::sources;
 use crate::util;
 
 /// Local SearXNG: the first web backend. A loopback call, so it is cheap; the upstream engines
@@ -189,9 +192,9 @@ fn searx_ask(params: &str, verbose: bool) -> Result<(Vec<Row>, Vec<String>), Fet
     Ok((rows, dead))
 }
 
-/// The SearXNG query for `--source web`. A `category` is passed through as `--category` and
-/// nothing else, because DuckDuckGo lite cannot be asked for `it` or `news`.
-pub fn searx_web(query: &str, limit: usize, category: &str, verbose: bool) -> Result<Vec<Row>, FetchError> {
+/// The SearXNG query string for one look at a question. A `category` is passed through as
+/// `--category` and nothing else, because DuckDuckGo lite cannot be asked for `it` or `news`.
+fn searx_params(query: &str, category: &str) -> String {
     let mut params = vec![
         format!("q={}", util::quote_plus(query)),
         "format=json".to_string(),
@@ -201,8 +204,52 @@ pub fn searx_web(query: &str, limit: usize, category: &str, verbose: bool) -> Re
     if !category.is_empty() {
         params.push(format!("categories={}", util::quote_plus(category)));
     }
-    let params = params.join("&");
-    let (mut got, mut dead) = searx_ask(&params, verbose)?;
+    params.join("&")
+}
+
+/// The query a second draw asks, when the first one was thin or unrelated.
+///
+/// A CLI incantation is one of the most common things a reader pastes into a search box, and its
+/// flag tokens are search syntax to an engine that never had a shell: `-euo` is read as "and not
+/// euo", and an engine that honours that returns the opposite of the question. Dropping the
+/// leading hyphens and the operator punctuation (`:` `;` `"` `(` `)`) turns the command back
+/// into words while keeping every word. `None` when there is nothing to remove, so the caller
+/// sends the same question rather than an invented one.
+pub fn relax_query(query: &str) -> Option<String> {
+    fn noisy(ch: char) -> bool {
+        // A hyphen is only noise at the start of a token, where it spells a flag.
+        matches!(ch, ':' | ';' | '"' | '(' | ')')
+    }
+    let mut changed = false;
+    let mut words: Vec<String> = Vec::new();
+    for token in query.split_whitespace() {
+        let unflag = token.trim_start_matches('-');
+        if unflag.len() != token.len() {
+            changed = true;
+        }
+        let cleaned: String = unflag
+            .chars()
+            .map(|ch| if noisy(ch) { ' ' } else { ch })
+            .collect();
+        if cleaned != unflag {
+            changed = true;
+        }
+        words.extend(cleaned.split_whitespace().map(str::to_string));
+    }
+    if !changed {
+        return None;
+    }
+    let relaxed = words.join(" ");
+    if relaxed.is_empty() || relaxed == query {
+        None
+    } else {
+        Some(relaxed)
+    }
+}
+
+/// The SearXNG query for `--source web`.
+pub fn searx_web(query: &str, limit: usize, category: &str, verbose: bool) -> Result<Vec<Row>, FetchError> {
+    let (mut got, mut dead) = searx_ask(&searx_params(query, category), verbose)?;
     if !dead.is_empty() && verbose {
         eprintln!(
             "searxng: {} engine(s) down: {}",
@@ -217,8 +264,11 @@ pub fn searx_web(query: &str, limit: usize, category: &str, verbose: bool) -> Re
     if got.len() < SEARX_RETRY_BELOW || !util::related(query, &first_pick) {
         // Both draws are kept. A second draw is another look at the same question, not a
         // replacement for the first: the rows only the first found are evidence too, and the
-        // merge is deduped and ranked, so the retry can no longer lose a row.
-        let (again, dead2) = searx_ask(&params, verbose)?;
+        // merge is deduped and ranked, so the retry can no longer lose a row. The second look
+        // asks the relaxed query when there is one: repeating a flag-negated query is the one
+        // retry guaranteed to return the same nothing.
+        let second = relax_query(query).unwrap_or_else(|| query.to_string());
+        let (again, dead2) = searx_ask(&searx_params(&second, category), verbose)?;
         got = merge_draws(got, again);
         union_dead(&mut dead, dead2);
     }
@@ -356,38 +406,290 @@ pub fn thin_answer(query: &str, rows: &[Row], limit: usize, category: &str) -> b
     rows.len() < floor || util::clean_rows(query, rows) < floor
 }
 
-/// The whole web chain: SearXNG (unless a category rules the scrapers out), then the fallbacks
-/// in that same order. `warn` is where each lost backend is reported.
-pub fn web_search<W: FnMut(&str)>(
+/// The keyless fallbacks for a thin answer, in the order they are asked: two JSON indexes that
+/// answer in about a second each, then the three page scrapers.
+pub const WEB_FALLBACKS: [&str; 5] = ["mwmbl", "purili", "ddg-lite", "ddg-html", "bing"];
+
+/// The narrow intent table: one whole word of the query is enough to ask a specialist source.
+/// First match wins, so an added source never costs more than one request.
+const INTENT: [(&str, &[&str]); 3] = [
+    ("arxiv", &["paper", "arxiv"]),
+    (
+        "mdn",
+        &["css", "html", "dom", "flexbox", "webgl", "webassembly", "aria", "mdn"],
+    ),
+    (
+        "archwiki",
+        &[
+            "systemd",
+            "journalctl",
+            "pacman",
+            "archwiki",
+            "fstab",
+            "iptables",
+            "nftables",
+            "wireguard",
+            "openssh",
+            "proxyjump",
+        ],
+    ),
+];
+
+/// A query's whole words, lowercased: `scss` is not `css` and `domain` is not `dom`.
+fn whole_words(query: &str) -> Vec<String> {
+    query
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+fn intent_source(query: &str) -> Option<&'static str> {
+    let words = whole_words(query);
+    for (source, keys) in INTENT {
+        if keys
+            .iter()
+            .any(|key| words.iter().any(|word| word.as_str() == *key))
+        {
+            return Some(source);
+        }
+    }
+    None
+}
+
+/// Which source `--source web` asks beside SearXNG.
+///
+/// Without `--broad` it is at most one source, and only on a whole-word intent token: a wide
+/// trigger table would spend other people's endpoints on every second query, and the narrow one
+/// never touches GitHub's ten-calls-a-minute search. With `--broad` it is always GitHub plus one
+/// more: the intent source when the query names one, else Hacker News.
+pub fn augment_sources(query: &str, broad: bool) -> Vec<&'static str> {
+    let intent = intent_source(query);
+    if broad {
+        vec!["github", intent.unwrap_or("hn")]
+    } else {
+        intent.map(|name| vec![name]).unwrap_or_default()
+    }
+}
+
+/// One named source as a draw: rows plus the one footer that source really carries. GitHub is
+/// the only one with a footer, and it is worded here so both routes say it the same way.
+type Draw = Result<(Vec<Row>, Option<String>), FetchError>;
+
+fn named_draw(name: &str, query: &str, limit: usize) -> Draw {
+    match name {
+        "github" => crate::search::gh_repos(query, limit).map(|(rows, left)| {
+            (
+                rows,
+                Some(format!(
+                    "github rate limit remaining: {}",
+                    left.unwrap_or_else(|| "None".into())
+                )),
+            )
+        }),
+        "hn" => crate::search::hn_search(query, limit).map(|rows| (rows, None)),
+        "arxiv" => crate::search::arxiv_search(query, limit).map(|rows| (rows, None)),
+        other => match sources::fetch(other, query, limit) {
+            Some(Ok(rows)) => Ok((rows, None)),
+            Some(Err(e)) => Err(e),
+            None => Err(FetchError::new(format!("unknown source {:?}", other))),
+        },
+    }
+}
+
+/// SearXNG and one specialist source, asked at the same moment, so the added source costs the
+/// answer no latency. A source that fails is named and dropped; SearXNG's rows still answer.
+fn searx_with<W: FnMut(&str)>(
+    query: &str,
+    limit: usize,
+    category: &str,
+    name: &'static str,
+    verbose: bool,
+    warn: &mut W,
+) -> Vec<Row> {
+    let rows = std::thread::scope(|scope| {
+        let h_searx = scope.spawn(|| searx_web(query, limit, category, verbose));
+        let h_extra = scope.spawn(|| named_draw(name, query, limit));
+        let mut rows = match h_searx.join() {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(e)) => {
+                warn(&format!("backend searxng: {}", e));
+                Vec::new()
+            }
+            Err(_) => {
+                warn("backend searxng: worker thread panicked");
+                Vec::new()
+            }
+        };
+        match h_extra.join() {
+            Ok(Ok((extra, _))) => rows = merge_draws(rows, sources::tag_source(extra, name)),
+            Ok(Err(e)) => warn(&format!("backend {}: {}", name, e)),
+            Err(_) => warn(&format!("backend {}: worker thread panicked", name)),
+        }
+        rows
+    });
+    util::refine(query, rows, limit)
+}
+
+/// One fallback draw. Mwmbl and Purili answer JSON, so there is no page and no bot check; the
+/// drift filter still applies, and so does the pacing every live web query pays.
+fn fallback_draw(
+    name: &str,
+    query: &str,
+    limit: usize,
+    verbose: bool,
+) -> Result<Vec<Row>, FetchError> {
+    if name != "mwmbl" && name != "purili" {
+        return scrape(name, query, limit, verbose);
+    }
+    util::pace(verbose);
+    let rows = if name == "mwmbl" {
+        sources::mwmbl(query, limit)?
+    } else {
+        sources::purili(query, limit)?
+    };
+    accept_draw(query, sources::tag_source(rows, name))
+}
+
+/// `--source web` without `--broad`: SearXNG, one intent source beside it when the query names a
+/// subject that source answers, then the keyless fallbacks while the answer is still thin.
+fn plain_web<W: FnMut(&str)>(
     query: &str,
     limit: usize,
     category: &str,
     verbose: bool,
     warn: &mut W,
 ) -> Vec<Row> {
-    let mut results = Vec::new();
-    match searx_web(query, limit, category, verbose) {
-        Ok(rows) => results = rows,
-        Err(e) => warn(&format!("backend searxng: {}", e)),
-    }
+    // A category is a SearXNG parameter and nothing else, so a categorised query asks no other
+    // source: the intent table would answer a different question than the one asked.
+    let extra = if category.is_empty() {
+        augment_sources(query, false)
+    } else {
+        Vec::new()
+    };
+    let mut results = match extra.first().copied() {
+        Some(name) => searx_with(query, limit, category, name, verbose, warn),
+        None => match searx_web(query, limit, category, verbose) {
+            Ok(rows) => rows,
+            Err(e) => {
+                warn(&format!("backend searxng: {}", e));
+                Vec::new()
+            }
+        },
+    };
     if thin_answer(query, &results, limit, category) {
-        for name in ["ddg-lite", "ddg-html", "bing"] {
-            match scrape(name, query, limit, verbose) {
+        for name in WEB_FALLBACKS {
+            match fallback_draw(name, query, limit, verbose) {
                 Ok(rows) if !rows.is_empty() => {
-                    // A thin searxng answer is a look at the question, not a deficit the
-                    // scrapers have to beat. Both draws are kept and the finishing pass
-                    // decides, so a row only one of them found is not lost, and every row
-                    // still says which engine answered it.
-                    results = merge_draws(results, rows);
-                    break;
+                    // A thin SearXNG answer is a look at the question, not a deficit the fallback
+                    // has to beat: both draws are kept and the finishing pass decides, so a row
+                    // only one of them found is not lost.
+                    results = util::refine(query, merge_draws(results, rows), limit);
+                    if !thin_answer(query, &results, limit, category) {
+                        break;
+                    }
                 }
                 Ok(_) => warn(&format!("backend {}: 0 results", name)),
                 Err(e) => warn(&format!("backend {}: {}", name, e)),
             }
         }
-        results = util::refine(query, results, limit);
     }
     results
+}
+
+/// `--broad`: SearXNG, GitHub repositories and one more source, one thread each, fused into the
+/// same ranked answer and failing open one source at a time.
+///
+/// This is the only route that spends a GitHub search without `--source github` being asked for,
+/// and it is opt-in for that reason: unauthenticated search allows ten calls a minute. The
+/// GitHub footer is kept when that call answered, because a broad answer that spent quota should
+/// say so.
+fn broad_search<W: FnMut(&str)>(
+    query: &str,
+    limit: usize,
+    verbose: bool,
+    warn: &mut W,
+) -> (Vec<Row>, Option<String>) {
+    let depth = limit.clamp(5, 10);
+    let extras = augment_sources(query, true);
+    let extra = extras.get(1).copied().unwrap_or("hn");
+    let (rows, note) = std::thread::scope(|scope| {
+        let h_searx = scope.spawn(|| searx_web(query, depth, "", verbose));
+        let h_github = scope.spawn(|| named_draw("github", query, depth));
+        let h_extra = scope.spawn(|| named_draw(extra, query, depth));
+        let mut rows = match h_searx.join() {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(e)) => {
+                warn(&format!("backend searxng: {}", e));
+                Vec::new()
+            }
+            Err(_) => {
+                warn("backend searxng: worker thread panicked");
+                Vec::new()
+            }
+        };
+        let mut note = None;
+        match h_github.join() {
+            Ok(Ok((github, footer))) => {
+                rows = merge_draws(rows, sources::tag_source(github, "github"));
+                note = footer;
+            }
+            Ok(Err(e)) => warn(&format!("backend github: {}", e)),
+            Err(_) => warn("backend github: worker thread panicked"),
+        }
+        match h_extra.join() {
+            Ok(Ok((found, _))) => {
+                rows = merge_draws(rows, sources::tag_source(found, extra));
+            }
+            Ok(Err(e)) => warn(&format!("backend {}: {}", extra, e)),
+            Err(_) => warn(&format!("backend {}: worker thread panicked", extra)),
+        }
+        (rows, note)
+    });
+    (util::refine(query, rows, limit), note)
+}
+
+/// The whole web chain: the cache, then SearXNG (or the broad bundle), then the fallbacks while
+/// the answer is thin. `warn` is where each lost backend is reported.
+pub fn web_search<W: FnMut(&str)>(
+    query: &str,
+    limit: usize,
+    category: &str,
+    broad: bool,
+    no_cache: bool,
+    verbose: bool,
+    warn: &mut W,
+) -> (Vec<Row>, Option<String>) {
+    let key = cache::Key {
+        source: "web",
+        category,
+        broad,
+        query,
+    };
+    let cache_dir = cache::dir();
+    let cached = if cache::off(no_cache) {
+        None
+    } else {
+        cache::get(&cache_dir, &key, limit)
+    };
+    if let Some(hit) = cached {
+        return (hit.rows, hit.note);
+    }
+    let (results, note) = if broad {
+        broad_search(query, limit, verbose, warn)
+    } else {
+        (plain_web(query, limit, category, verbose, warn), None)
+    };
+    // An empty answer is not cached: a closed door is worth retrying, and caching it would make
+    // the tool report a dead web for twenty minutes after one bad minute.
+    if !results.is_empty() && !cache::off(no_cache) {
+        cache::put(
+            &cache_dir,
+            &key,
+            &cache::Entry::new(limit, results.clone(), note.clone()),
+        );
+    }
+    (results, note)
 }
 
 /// The archive's own UA, for the one host that refuses a browser's.
@@ -503,6 +805,118 @@ mod tests {
         let refined = util::refine("django migrations squash", merged, 8);
         assert_eq!(refined[0].url, "https://docs.djangoproject.com/en/6.1/topics/migrations/");
         assert_eq!(refined.len(), 3);
+    }
+
+    #[test]
+    fn a_flag_negated_query_is_relaxed_for_the_second_draw() {
+        assert_eq!(
+            relax_query("bash set -euo pipefail").as_deref(),
+            Some("bash set euo pipefail")
+        );
+        // a long flag loses its leading hyphens and keeps the hyphens inside the word
+        assert_eq!(
+            relax_query("rg --files-with-matches").as_deref(),
+            Some("rg files-with-matches")
+        );
+        // operator punctuation becomes a break, not a character
+        assert_eq!(
+            relax_query("python: (asyncio)").as_deref(),
+            Some("python asyncio")
+        );
+        assert_eq!(relax_query("printf \"%s\" x;").as_deref(), Some("printf %s x"));
+        // nothing to relax: the first draw's question goes out again, not a different one
+        assert_eq!(relax_query("django migrations squash"), None);
+        // extra whitespace alone is not a relaxation
+        assert_eq!(relax_query("django  migrations"), None);
+        // a query of nothing but flags keeps its words, without the hyphens
+        assert_eq!(relax_query("-euo --flag").as_deref(), Some("euo flag"));
+        // and one with no words at all is not a query
+        assert_eq!(relax_query("- --"), None);
+    }
+
+    #[test]
+    fn the_second_draw_asks_the_relaxed_query_and_keeps_the_first_draw() {
+        let strict = searx_params("bash set -euo pipefail", "");
+        assert!(
+            strict.contains("q=bash+set+-euo+pipefail"),
+            "the first draw did not ask the query as given: {}",
+            strict
+        );
+        let relaxed = relax_query("bash set -euo pipefail").expect("a flag query is relaxable");
+        let second = searx_params(&relaxed, "");
+        assert!(second.contains("q=bash+set+euo+pipefail"), "{}", second);
+        assert_ne!(strict, second, "the retry repeated the first draw");
+        // the category travels with both draws
+        assert!(searx_params(&relaxed, "it").contains("categories=it"));
+    }
+
+    #[test]
+    fn a_relaxed_retry_merges_both_draws() {
+        // The strict draw found the manual page and noise; the relaxed draw found the page
+        // again under an anchor plus one page the strict query could never reach.
+        let strict = vec![
+            Row::raw("bash manual", "https://man.example/bash", "set")
+                .with_engines(vec!["brave".into()]),
+            Row::raw("Velog", "https://velog.io/", ""),
+        ];
+        let relaxed = vec![
+            Row::raw("pipefail", "https://mywiki.example/pipefail", "bash"),
+            Row::raw(
+                "bash manual again",
+                "https://man.example/bash#set",
+                "set -euo",
+            ),
+        ];
+        let merged = merge_draws(strict, relaxed);
+        let urls: Vec<&str> = merged.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            vec![
+                "https://man.example/bash",
+                "https://velog.io/",
+                "https://mywiki.example/pipefail",
+            ]
+        );
+        assert_eq!(merged[0].engines, vec!["brave"]);
+        // and the finishing pass can put the page only the relaxed draw found on top
+        let refined = util::refine("bash set euo pipefail", merged, 8);
+        assert!(refined.iter().any(|r| r.url.contains("mywiki.example")));
+    }
+
+    #[test]
+    fn the_intent_table_is_one_source_and_whole_words_only() {
+        // a shell incantation names no subject, so it costs one request, not two
+        assert!(augment_sources("bash set -euo pipefail", false).is_empty());
+        assert_eq!(augment_sources("a paper about attention", false), vec!["arxiv"]);
+        assert_eq!(augment_sources("CSS grid layout", false), vec!["mdn"]);
+        assert_eq!(augment_sources("webassembly threads", false), vec!["mdn"]);
+        assert_eq!(augment_sources("systemd unit", false), vec!["archwiki"]);
+        assert_eq!(augment_sources("wireguard proxyjump", false), vec!["archwiki"]);
+        // whole words: not a substring of a longer word
+        assert!(augment_sources("scss nesting", false).is_empty());
+        assert!(augment_sources("domain names", false).is_empty());
+        assert!(augment_sources("papers about cssx", false).is_empty());
+        // at most one extra source, and the table decides which
+        assert_eq!(augment_sources("paper css systemd", false), vec!["arxiv"]);
+        assert_eq!(augment_sources("css systemd", false), vec!["mdn"]);
+    }
+
+    #[test]
+    fn broad_always_adds_github_plus_one_source() {
+        assert_eq!(augment_sources("css grid", true), vec!["github", "mdn"]);
+        assert_eq!(augment_sources("systemd unit", true), vec!["github", "archwiki"]);
+        assert_eq!(augment_sources("a paper", true), vec!["github", "arxiv"]);
+        assert_eq!(augment_sources("how to cook rice", true), vec!["github", "hn"]);
+        // every broad answer starts with the one source that can answer a code question
+        assert_eq!(augment_sources("anything at all", true)[0], "github");
+    }
+
+    #[test]
+    fn the_json_fallbacks_are_asked_before_any_page_is_scraped() {
+        assert_eq!(
+            WEB_FALLBACKS,
+            ["mwmbl", "purili", "ddg-lite", "ddg-html", "bing"]
+        );
     }
 
     #[test]

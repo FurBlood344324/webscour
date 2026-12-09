@@ -1,0 +1,40 @@
+[
+ {
+  "url": "https://users.rust-lang.org/t/rust-serde-how-deserialize-xml-weird-lists/52413",
+  "title": [
+   {"value": "Rust", "is_bold": true},
+   {"value": " ", "is_bold": false},
+   {"value": "serde", "is_bold": true},
+   {"value": " How deserialize xml \"weird\" lists? - help - The ", "is_bold": false},
+   {"value": "Rust", "is_bold": true},
+   {"value": " …", "is_bold": false}
+  ],
+  "extract": []
+ },
+ {
+  "url": "https://rust.code-maven.com/slides/rust/serde.html",
+  "title": [
+   {"value": "serde", "is_bold": true}
+  ],
+  "extract": [
+   {"value": " ", "is_bold": false},
+   {"value": "serde", "is_bold": true},
+   {"value": " [package]name=\"", "is_bold": false},
+   {"value": "serde", "is_bold": true},
+   {"value": "-demo\"version=\"0.1.0\"edition=\"2021\"# See more keys and their definitions at https://doc.", "is_bold": false},
+   {"value": "rust", "is_bold": true},
+   {"value": "-lang.org/cargo/reference/manifest.…", "is_bold": false}
+  ]
+ },
+ {
+  "url": "https://rhai.rs/book/rust/serde.html",
+  "title": [
+   {"value": "Serialization/Deserialization with ", "is_bold": false},
+   {"value": "serde", "is_bold": true},
+   {"value": " - Rhai", "is_bold": false}
+  ],
+  "extract": [
+   {"value": "Tutorial and reference on the Rhai scripting engine and language.", "is_bold": false}
+  ]
+ }
+]
