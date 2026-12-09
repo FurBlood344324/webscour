@@ -198,7 +198,16 @@ fn clone_collapse() -> Result<(), String> {
     )?;
     // the finishing pass turns the three clones into one output row
     let out = util::refine("django migrations squash", clones(), 8);
-    want(out.len() == 1, || format!("{} rows after the collapse", out.len()))
+    want(out.len() == 1, || format!("{} rows after the collapse", out.len()))?;
+    // a path that is only a locale and a version is a page of its own, not a family root
+    let roots = util::collapse_clones(
+        "django",
+        vec![
+            Row::raw("docs", "https://docs.djangoproject.com/", ""),
+            Row::raw("6.1 docs", "https://docs.djangoproject.com/en/6.1/", ""),
+        ],
+    );
+    want(roots.len() == 2, || format!("{} front pages after the collapse", roots.len()))
 }
 
 fn bare_root() -> Result<(), String> {
@@ -272,7 +281,14 @@ fn dedupe_provenance() -> Result<(), String> {
     want(got.len() == 1, || format!("{} rows", got.len()))?;
     want(got[0].url == "https://example.org/x", || got[0].url.clone())?;
     want(got[0].snippet == "a snippet", || "the snippet was not kept".into())?;
-    want(got[0].engines == vec!["brave", "bing"], || format!("{:?}", got[0].engines))
+    want(got[0].engines == vec!["brave", "bing"], || format!("{:?}", got[0].engines))?;
+    // a tracking tail goes, an anchor stays, and two anchors of one page are still one row
+    let anchored = util::dedupe(vec![
+        Row::raw("install", "https://example.org/y?utm_source=x#install", "a snippet"),
+        Row::raw("usage", "https://example.org/y#usage", ""),
+    ]);
+    want(anchored.len() == 1, || format!("{} anchored rows", anchored.len()))?;
+    want(anchored[0].url == "https://example.org/y#install", || anchored[0].url.clone())
 }
 
 fn fallback_merge() -> Result<(), String> {
@@ -297,6 +313,10 @@ fn fallback_merge() -> Result<(), String> {
     let q = "django migrations squash";
     want(backends::thin_answer(q, &merged[..1], 8, ""), || {
         "one row was not thin".into()
+    })?;
+    // a caller that asked for one row is not told that one row is thin
+    want(!backends::thin_answer(q, &merged[..1], 1, ""), || {
+        "one row for a --limit 1 was read as thin".into()
     })?;
     want(!backends::thin_answer(q, &[], 8, "it"), || {
         "a category fell back to the scrapers".into()

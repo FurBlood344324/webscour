@@ -339,23 +339,21 @@ fn check_blocked(page: &str) -> Result<(), FetchError> {
     Ok(())
 }
 
-/// The row-count half of the thin-answer rule: fewer than three rows is a quality signal, so
-/// the scrapers are asked as well. A category rules them out, because DuckDuckGo lite and bing
-/// cannot be asked for `it` or `news`.
-pub fn wants_fallback(rows: usize, category: &str) -> bool {
-    rows < SEARX_FALLBACK_BELOW && category.is_empty()
-}
-
 /// The whole thin-answer rule, which is what `--source web` acts on: too few rows, or too few
 /// rows that could answer. A row answers when it is a deep page whose script matches the query,
 /// so three bare roots and a Hangul page under a Latin query count as nothing: a short answer is
 /// a quality signal, not an answer.
+///
+/// The floor is the caller's own `limit` capped at [`SEARX_FALLBACK_BELOW`], because the rule is
+/// about the answer being short for what was asked: one row for `--limit 1` is the whole answer,
+/// not a deficit, and `--limit 0` asks for nothing at all. A category rules the scrapers out,
+/// because DuckDuckGo lite and bing cannot be asked for `it` or `news`.
 pub fn thin_answer(query: &str, rows: &[Row], limit: usize, category: &str) -> bool {
-    if !category.is_empty() {
+    if !category.is_empty() || limit == 0 {
         return false;
     }
-    wants_fallback(rows.len(), category)
-        || util::clean_rows(query, rows) < limit.min(SEARX_FALLBACK_BELOW)
+    let floor = limit.min(SEARX_FALLBACK_BELOW);
+    rows.len() < floor || util::clean_rows(query, rows) < floor
 }
 
 /// The whole web chain: SearXNG (unless a category rules the scrapers out), then the fallbacks
@@ -413,22 +411,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_thin_answer_asks_the_scrapers_and_a_category_does_not() {
-        assert!(wants_fallback(0, ""));
-        assert!(wants_fallback(SEARX_FALLBACK_BELOW - 1, ""));
-        assert!(!wants_fallback(SEARX_FALLBACK_BELOW, ""));
-        assert!(!wants_fallback(10, ""));
-        // a category is a route the scrapers cannot take, thin or not
-        assert!(!wants_fallback(0, "it"));
-        assert!(!wants_fallback(SEARX_FALLBACK_BELOW - 1, "news"));
-    }
-
-    #[test]
-    fn the_row_count_floor_survives_the_merge_rule() {
-        // The floor still means what it meant; the decision is thin_answer now, which also
-        // reads the rows themselves.
-        assert!(wants_fallback(0, ""));
-        assert!(!wants_fallback(SEARX_FALLBACK_BELOW, ""));
+    fn the_row_count_floor_is_the_limit_or_three() {
+        // The floor still means what it meant at the default limit...
+        assert!(thin_answer("django migrations squash", &deep_rows(0), 8, ""));
+        assert!(!thin_answer("django migrations squash", &deep_rows(3), 8, ""));
+        // ...and a caller that asked for less than three rows is judged against what it asked
+        // for, because one row for `--limit 1` is the whole answer, not a deficit.
+        assert!(!thin_answer("django migrations squash", &deep_rows(1), 1, ""));
+        assert!(!thin_answer("django migrations squash", &deep_rows(2), 2, ""));
+        // Two bare roots are still not two answers at that limit, so the scrapers are asked.
+        let roots = vec![
+            Row::raw("Velog", "https://velog.io/", ""),
+            Row::raw("GitHub", "https://github.com/", ""),
+        ];
+        assert!(thin_answer("django migrations squash", &roots, 2, ""));
+        // A caller that asked for nothing is not told it got too little.
+        assert!(!thin_answer("django migrations squash", &[], 0, ""));
     }
 
     fn deep_rows(n: usize) -> Vec<Row> {

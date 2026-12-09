@@ -179,7 +179,10 @@ fn one_page_written_two_ways_is_one_row_with_both_engines() {
     );
     let got = util::dedupe(rows);
     assert_eq!(got.len(), 1, "one page, one row");
-    assert_eq!(got[0].url, "https://example.org/x", "https and no tracking tail win");
+    assert_eq!(
+        got[0].url, "https://example.org/x#section",
+        "https wins and the tracking tail goes, while the anchor stays"
+    );
     assert_eq!(got[0].snippet, "a snippet");
     assert_eq!(got[0].engines, vec!["brave", "bing"], "provenance is unioned");
 }
