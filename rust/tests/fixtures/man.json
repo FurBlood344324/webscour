@@ -1,0 +1,30 @@
+{
+ "q": "systemd",
+ "truncated": true,
+ "results": [
+  {
+   "name": "systemd",
+   "section": "1",
+   "description": "systemd system and service manager",
+   "url": "https://www.mankier.com/1/systemd"
+  },
+  {
+   "name": "systemd.v",
+   "section": "7",
+   "description": "Directory with Versioned Resources",
+   "url": "https://www.mankier.com/7/systemd.v"
+  },
+  {
+   "name": "systemd-run",
+   "section": "1",
+   "description": "Run programs in transient scope units, service units, or path-, socket-, or timer-triggered service units",
+   "url": "https://www.mankier.com/1/systemd-run"
+  },
+  {
+   "name": "",
+   "section": "",
+   "description": "no url answer",
+   "url": ""
+  }
+ ]
+}

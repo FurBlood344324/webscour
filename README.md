@@ -44,7 +44,7 @@ document converter, no package manager.
 
 ```bash
 wsc --version
-wsc --self-test        # 55 offline checks, compiled into the binary
+wsc --self-test        # 63 offline checks, compiled into the binary
 ```
 
 `--self-test` parses the bundled fixtures with the same code the live path uses, so a built binary
@@ -53,7 +53,7 @@ proves itself without a network call.
 ## Usage
 
 ```
-wsc search "<query>" [--source SRC] [--limit N] [--category C] [--broad] [--no-cache]
+wsc search "<query>" [--source SRC] [--limit N] [--category C] [--broad] [--deep] [--no-cache]
                      [--fresh [--since D]] [--json]
 ```
 
@@ -85,7 +85,7 @@ answer: stderr carries failures only, and a non-zero exit is a real failure, nev
 
 | `--source` | Service | Notes |
 |---|---|---|
-| `web` (default) | local SearXNG (+ narrow intent source), then Mwmbl, Purili, DDG lite/html, Bing | each row tagged `[yahoo,naver web]`; relaxed retry on flag queries; `--broad` fuses GitHub + 1 source; thin answers merge fallbacks |
+| `web` (default) | local SearXNG (+ narrow intent source), then Mwmbl, Purili, DDG lite/html, Bing | each row tagged `[yahoo,naver web]`; relaxed retry on flag queries; `--broad` fuses GitHub + 1 source; `--deep` fuses 2-3 query angles by reciprocal rank; thin answers merge fallbacks |
 | `research` | parallel fusion: `arxiv`, `openalex`, `crossref`, `github` repos | zero-credit paper + code search; collapses arXiv versions and DOIs with merged provenance |
 | `code` | parallel fusion: `github` repos, `so`, `hn` | zero-credit developer bundle; fails open per source |
 | `github` | api.github.com repositories and issues | unauthenticated, 10 requests/min, remaining budget printed |
@@ -95,6 +95,7 @@ answer: stderr carries failures only, and a non-zero exit is a real failure, nev
 | `discourse:<base>` | `<base>/search.json` | e.g. `discourse:https://forums.developer.nvidia.com` |
 | `rss:<feed-url>` | any RSS or Atom feed | title, link, date |
 | `mdn`, `archwiki`, `hf` | specialist docs & model indexes | MDN Web Docs, ArchWiki MediaWiki search, HuggingFace Hub models |
+| `man`, `rfc` | Linux manpages and internet standards | Mankier manpage index (`name(section)`), IETF Datatracker RFC title and abstract |
 | `wikipedia` | the MediaWiki API | plain text extract |
 | `openalex`, `crossref`, `arxiv-api`, `europepmc`, `pubmed` | scholarly metadata | title, DOI or id, abstract |
 | `pypi`, `npm`, `crates` | package registries | name, version, summary |
@@ -105,7 +106,8 @@ answer: stderr carries failures only, and a non-zero exit is a real failure, nev
 A source is a parser and one request in the same place. `--category` (`general`, `it`, `science`,
 `news`, `images`, `files`, `social`) means `--source web` only, because a scraper cannot be asked
 for a category. `--broad` widens `--source web` with GitHub repositories plus one specialist or HN
-source in parallel; `--no-cache` (or `WSC_NO_CACHE=1`) bypasses the 20-minute hashed local answer
+source in parallel; `--deep` asks the same question from two or three angles and fuses the draws
+by reciprocal rank. `--no-cache` (or `WSC_NO_CACHE=1`) bypasses the 20-minute hashed local answer
 cache.
 
 ## Privacy

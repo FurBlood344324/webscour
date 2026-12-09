@@ -45,7 +45,14 @@ pub fn pace_delay(last: f64, now: f64) -> f64 {
 }
 
 /// Sleep just enough to keep <= 1 live web query per second, in this process and the next.
+///
+/// The read, the sleep and the stamp are one critical section inside this process, because
+/// `--deep` asks its angles from several threads: two threads that both read the old stamp would
+/// both find nothing to wait for and fire upstream together, which is the one thing the stamp
+/// exists to prevent. Across processes the stamp is still best effort, as it always was.
 pub fn pace(verbose: bool) {
+    static CLOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
     let now = now_secs();
     let path = pace_file();
     let last = fs::read_to_string(&path)
@@ -1386,12 +1393,25 @@ pub const DIVERSITY_PER_HOST: usize = 2;
 /// The sort is stable, so a draw with nothing to say about itself keeps the order the engine
 /// gave, and the three tiers are stable as well.
 pub fn rank(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
+    rank_with(query, rows, |_| 0)
+}
+
+/// [`rank`] with one more additive term the caller owns.
+///
+/// `extra` is added to each row's hybrid score, so a caller that carries its own evidence (the
+/// reciprocal-rank fusion of several angles of one question) can make that evidence the primary
+/// band while every rule below still runs: the sort stays stable, the per-host diversity holds,
+/// and a platform bare root or a row in another script is demoted exactly as before.
+pub fn rank_with<F>(query: &str, rows: Vec<crate::row::Row>, extra: F) -> Vec<crate::row::Row>
+where
+    F: Fn(&crate::row::Row) -> i32,
+{
     let multi_term = query_terms(query).len() >= 2;
     let has_deep = rows.iter().any(|r| !is_bare_root(&r.url));
     let has_clean = rows.iter().any(|r| !script_mismatch(query, r));
     let mut scored: Vec<(i32, crate::row::Row)> = rows
         .into_iter()
-        .map(|r| (row_score(query, &r), r))
+        .map(|r| (row_score(query, &r) + extra(&r), r))
         .collect();
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut primary: Vec<crate::row::Row> = Vec::new();

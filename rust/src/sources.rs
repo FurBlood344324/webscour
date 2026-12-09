@@ -30,7 +30,7 @@ const JSON_ACCEPT: &str = "application/json";
 
 /// The names `--source` accepts from the API table. `arxiv` is the API route already
 /// (`export.arxiv.org`), so `arxiv-api` is an alias for it rather than a second implementation.
-pub const API_SOURCES: [&str; 17] = [
+pub const API_SOURCES: [&str; 19] = [
     "wikipedia",
     "openalex",
     "crossref",
@@ -45,6 +45,8 @@ pub const API_SOURCES: [&str; 17] = [
     "wayback",
     "mdn",
     "archwiki",
+    "man",
+    "rfc",
     "hf",
     "googlenews",
     "bbc",
@@ -666,6 +668,78 @@ pub fn parse_archwiki(doc: &Value) -> Vec<Row> {
     out
 }
 
+/// Mankier's manpage index: `{"results": [{name, section, description, url}]}`. The title is the
+/// page as a manpage spells it, `systemd-cat(1)`, and a result without an http url is not a page
+/// a reader can open, so it is dropped rather than printed as a title with nowhere to go.
+pub fn parse_man(doc: &Value) -> Vec<Row> {
+    let mut out = Vec::new();
+    for r in get_arr(doc, "results") {
+        let url = get_str(r, "url").trim();
+        if !url.starts_with("http") {
+            continue;
+        }
+        let name = get_str(r, "name").trim();
+        let section = get_str(r, "section").trim();
+        let title = match (name.is_empty(), section.is_empty()) {
+            (true, _) => url.to_string(),
+            (false, true) => name.to_string(),
+            (false, false) => format!("{}({})", name, section),
+        };
+        out.push(Row::new(&title, url, get_str(r, "description")));
+    }
+    out
+}
+
+/// IETF Datatracker's document search: `{"meta": {...}, "objects": [...]}`, one object per
+/// internet draft or RFC. The abstract is the snippet, and the page a reader opens is the
+/// datatracker's own HTML rendering of the document.
+///
+/// A document is named by `name` (`rfc9438`); `rfc` carries the same number as a string and
+/// `rfc_number` as a JSON number, so a payload that spells only one of them still yields a row.
+/// `time` is the datatracker's own stamp on the document, so it is a real date and not a guess.
+pub fn parse_rfc(doc: &Value) -> Vec<Row> {
+    let mut out = Vec::new();
+    for d in get_arr(doc, "objects") {
+        let name = get_str(d, "name").trim();
+        let number = {
+            let spelled = get_str(d, "rfc").trim();
+            if !spelled.is_empty() {
+                spelled.to_string()
+            } else {
+                d.get("rfc_number")
+                    .and_then(Value::as_u64)
+                    .map(|n| n.to_string())
+                    .unwrap_or_default()
+            }
+        };
+        if name.is_empty() && number.is_empty() {
+            continue;
+        }
+        let slug = if name.is_empty() {
+            format!("rfc{}", number)
+        } else {
+            name.to_string()
+        };
+        let label = if number.is_empty() {
+            slug.clone()
+        } else {
+            format!("RFC {}", number)
+        };
+        let title = match get_str(d, "title").trim() {
+            "" => label,
+            text => format!("{}: {}", label, text),
+        };
+        let published = iso_date(get_str(d, "time"));
+        out.push(Row::dated(
+            &title,
+            &format!("https://datatracker.ietf.org/doc/html/{}", slug),
+            get_str(d, "abstract"),
+            &published,
+        ));
+    }
+    out
+}
+
 /// Hugging Face's model search: a bare array, and `pipeline_tag` can be null on a model that has
 /// not been tagged. The snippet says what the numbers mean, so a row reads without the JSON.
 pub fn parse_hf(doc: &Value) -> Vec<Row> {
@@ -947,6 +1021,107 @@ fn arxiv_path_id(path: &str) -> Option<String> {
     }
 }
 
+/// The words an arXiv query never needs. They name the corpus or the artifact, not the subject,
+/// and arXiv's `all:` search matches every token against a paper's title and abstract, where
+/// "original" and "paper" rarely appear.
+const ARXIV_META_WORDS: [&str; 6] = ["paper", "arxiv", "preprint", "study", "original", "pdf"];
+
+/// The arXiv search a question should spend: the same words with the meta ones removed.
+///
+/// A sentence a person writes ("the LoRA original paper") describes the artifact as well as the
+/// subject, and every extra token narrows `all:`: keeping them turns a good question into one
+/// arXiv answers with nothing. Whole words only, so `paperless` and `pdfium` survive, and a query
+/// that is nothing but meta words is returned as written rather than emptied.
+pub fn clean_arxiv_query(query: &str) -> String {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let kept: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|word| {
+            let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            !ARXIV_META_WORDS.contains(&bare.to_ascii_lowercase().as_str())
+        })
+        .collect();
+    if kept.is_empty() || kept.len() == words.len() {
+        return query.to_string();
+    }
+    kept.join(" ")
+}
+
+/// The words a Datatracker title search should not spend: they name the corpus, not the subject,
+/// and `title__icontains` is a substring match on RFC titles.
+const RFC_META_WORDS: [&str; 5] = ["rfc", "ietf", "standard", "spec", "protocol"];
+
+/// The RFC number a question names, when it names one: `rfc9438`, `rfc 9438` and `ietf 9438` all
+/// mean 9438, and a bare number in another sentence (`802.11`) is not reported by RFC.
+///
+/// A number is read only next to the word that makes it an RFC number, because a stray three or
+/// four digit token in a web question is usually a version, a port or a year.
+pub fn rfc_number(query: &str) -> Option<String> {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                .to_ascii_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    for (i, word) in words.iter().enumerate() {
+        if let Some(rest) = word.strip_prefix("rfc") {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                return Some(rest.to_string());
+            }
+        }
+        if word == "rfc" || word == "ietf" {
+            if let Some(next) = words.get(i + 1) {
+                if next.len() >= 3 && next.chars().all(|c| c.is_ascii_digit()) {
+                    return Some(next.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The Datatracker filter for one question.
+///
+/// `title__icontains` is a substring match on an RFC title, so the whole sentence is not a filter
+/// it can answer: the meta words come out and the most distinctive remaining term goes in. A
+/// question that names a number is asked by name instead, which is the one filter that answers
+/// `rfc 9438` exactly.
+pub fn rfc_params(query: &str) -> String {
+    if let Some(number) = rfc_number(query) {
+        return format!("name=rfc{}", number);
+    }
+    let terms = util::query_terms(query);
+    let subject = terms
+        .iter()
+        .filter(|t| !RFC_META_WORDS.contains(&t.as_str()))
+        .max_by_key(|t| t.chars().count())
+        .or_else(|| terms.first())
+        .cloned()
+        .unwrap_or_else(|| first_word(query));
+    format!("title__icontains={}", util::quote_plus(&subject))
+}
+
+/// The command a manpage question is really about: `journalctl` from
+/// `journalctl --vacuum-time`, and nothing when the question is already one word.
+///
+/// Mankier searches page names and descriptions, so a flag or an operator in the question makes
+/// the search narrower than the answer: the first word that is not a flag is the command, and it
+/// is worth one retry when the whole question found no page.
+pub fn man_command(query: &str) -> Option<String> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.len() < 2 {
+        return None;
+    }
+    let command = words
+        .iter()
+        .map(|w| w.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')))
+        .find(|w| !w.is_empty() && !w.starts_with('-'))?;
+    Some(command.to_string())
+}
+
 /// `1706.03762v7` and `1706.03762v2.pdf` become `1706.03762`; an id with no version is returned
 /// as written.
 fn strip_version(text: &str) -> String {
@@ -1161,6 +1336,47 @@ pub fn archwiki(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
     Ok(rows)
 }
 
+/// Mankier's manpage index: one JSON call, and the page a command's manual is read from.
+///
+/// A miss is retried once with the command word alone: `journalctl --vacuum-time` is a
+/// question about `journalctl`, and Mankier matches names and descriptions, so the flag that
+/// makes the question precise is what makes the search empty.
+pub fn man(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
+    let mut rows = man_matches(query)?;
+    if rows.is_empty() {
+        if let Some(command) = man_command(query) {
+            rows = man_matches(&command)?;
+        }
+    }
+    rows.truncate(limit);
+    Ok(rows)
+}
+
+fn man_matches(query: &str) -> Result<Vec<Row>, FetchError> {
+    let url = format!(
+        "https://www.mankier.com/api/v2/mans/?q={}",
+        util::quote_plus(query)
+    );
+    let doc = net::get_json(&url, Some(JSON_ACCEPT), net::TIMEOUT)?;
+    Ok(parse_man(&doc))
+}
+
+/// The IETF Datatracker: the document an internet standard is specified in.
+///
+/// The pool is ranked and checked against the question before the cut, because the filter is a
+/// substring of one title term and a neighbouring RFC can carry it too: the rows that share the
+/// question's terms lead, and the rest are still evidence rather than noise.
+pub fn rfc(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
+    let url = format!(
+        "https://datatracker.ietf.org/api/v1/doc/document/?format=json&type=rfc&{}&limit={}",
+        rfc_params(query),
+        limit.clamp(5, 10)
+    );
+    let doc = net::get_json(&url, Some(JSON_ACCEPT), net::TIMEOUT)?;
+    let rows = parse_rfc(&doc);
+    Ok(util::refine(query, rows, limit))
+}
+
 /// Hugging Face's model search: the model card, by downloads and likes.
 pub fn hf(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
     let url = format!(
@@ -1264,6 +1480,8 @@ pub fn fetcher(name: &str) -> Option<Fetcher> {
         "wayback" => wayback,
         "mdn" => mdn,
         "archwiki" => archwiki,
+        "man" => man,
+        "rfc" => rfc,
         "hf" => hf,
         "googlenews" => googlenews,
         "bbc" => bbc,
@@ -1853,5 +2071,101 @@ convolutional neural networks. </summary>
             })
             .collect();
         assert_eq!(merge_bundle("django", many, 3).len(), 3);
+    }
+
+    #[test]
+    fn man_rows_are_numbered_pages_and_a_result_without_a_page_is_dropped() {
+        let doc = v(r#"{"results":[
+            {"name":"systemd-run","section":"1","description":"Run programs in transient units",
+             "url":"https://www.mankier.com/1/systemd-run"},
+            {"name":"systemd.v","section":"7","description":"Versioned resources","url":""},
+            {"name":"","section":"","description":"no page","url":"not a url"}
+        ]}"#);
+        let rows = parse_man(&doc);
+        assert_eq!(rows.len(), 1, "a result without an http page is not a row");
+        assert_eq!(rows[0].title, "systemd-run(1)");
+        assert_eq!(rows[0].url, "https://www.mankier.com/1/systemd-run");
+        assert_eq!(rows[0].snippet, "Run programs in transient units");
+        assert!(rows[0].published.is_none());
+    }
+
+    #[test]
+    fn rfc_rows_carry_the_number_the_title_and_a_real_date() {
+        let doc = v(r#"{"meta":{"limit":5,"total_count":2},"objects":[
+            {"name":"rfc9438","rfc":"9438","rfc_number":9438,
+             "title":"CUBIC for Fast and Long-Distance Networks",
+             "time":"2026-05-20T15:44:26Z",
+             "abstract":"CUBIC is a standard TCP congestion control algorithm.\n\n This document updates RFC 5681."},
+            {"name":"rfc8312","rfc_number":8312,"title":"CUBIC, older",
+             "abstract":"an extension to the current TCP standards"}
+        ]}"#);
+        let rows = parse_rfc(&doc);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].url,
+            "https://datatracker.ietf.org/doc/html/rfc9438"
+        );
+        assert_eq!(
+            rows[0].title,
+            "RFC 9438: CUBIC for Fast and Long-Distance Networks"
+        );
+        // the abstract is flattened into one line, the way every keyless snippet is
+        assert!(!rows[0].snippet.contains('\n'));
+        assert!(rows[0].snippet.contains("This document updates RFC 5681."));
+        assert_eq!(rows[0].published.as_deref(), Some("2026-05-20"));
+        // a document that spells only the numeric field is still named by its number
+        assert_eq!(rows[1].title, "RFC 8312: CUBIC, older");
+        assert_eq!(
+            rows[1].url,
+            "https://datatracker.ietf.org/doc/html/rfc8312"
+        );
+        assert!(rows[1].published.is_none(), "an undated document got a date");
+        // a payload with neither a name nor a number is not a page
+        assert!(parse_rfc(&v(r#"{"objects":[{"title":"x"}]}"#)).is_empty());
+    }
+
+    #[test]
+    fn arxiv_meta_words_are_stripped_and_never_leave_nothing() {
+        assert_eq!(
+            clean_arxiv_query("attention is all you need transformer paper"),
+            "attention is all you need transformer"
+        );
+        assert_eq!(
+            clean_arxiv_query("lora low-rank adaptation original paper"),
+            "lora low-rank adaptation"
+        );
+        assert_eq!(clean_arxiv_query("arxiv preprint study"), "arxiv preprint study");
+        // whole words only, so a product name that starts with a meta word survives
+        assert_eq!(clean_arxiv_query("paperless pdfium notes"), "paperless pdfium notes");
+        // nothing to strip is the query as written, whitespace and all
+        assert_eq!(clean_arxiv_query("diffusion models"), "diffusion models");
+    }
+
+    #[test]
+    fn the_rfc_filter_is_a_number_or_the_longest_subject_term() {
+        assert_eq!(rfc_number("rfc9438"), Some("9438".to_string()));
+        assert_eq!(rfc_number("cubic rfc 9438"), Some("9438".to_string()));
+        assert_eq!(rfc_number("ietf 5681 cubic"), Some("5681".to_string()));
+        assert_eq!(rfc_number("802.11 wireless"), None);
+        assert_eq!(rfc_params("rfc 9438 cubic"), "name=rfc9438");
+        assert_eq!(
+            rfc_params("tcp congestion control cubic rfc"),
+            "title__icontains=congestion"
+        );
+        // a question of nothing but meta words still asks something
+        assert_eq!(rfc_params("rfc ietf spec"), "title__icontains=rfc");
+        assert_eq!(rfc_params("quic"), "title__icontains=quic");
+    }
+
+    #[test]
+    fn a_manpage_question_is_retried_with_its_command_word() {
+        assert_eq!(
+            man_command("journalctl --vacuum-time").as_deref(),
+            Some("journalctl")
+        );
+        assert_eq!(man_command("(systemd-analyze) blame").as_deref(), Some("systemd-analyze"));
+        // one word is already the command, so there is nothing to retry
+        assert_eq!(man_command("systemd"), None);
+        assert_eq!(man_command("--help"), None);
     }
 }

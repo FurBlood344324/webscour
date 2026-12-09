@@ -42,6 +42,8 @@ pub const FIX_ARCHWIKI: &str = include_str!("../tests/fixtures/archwiki.json");
 pub const FIX_HF: &str = include_str!("../tests/fixtures/hf.json");
 pub const FIX_MWMBL: &str = include_str!("../tests/fixtures/mwmbl.json");
 pub const FIX_PURILI: &str = include_str!("../tests/fixtures/purili.json");
+pub const FIX_RFC: &str = include_str!("../tests/fixtures/rfc.json");
+pub const FIX_MAN: &str = include_str!("../tests/fixtures/man.json");
 pub const FIX_RANK: &str = include_str!("../tests/fixtures/rank_v05.json");
 
 fn json(text: &str) -> serde_json::Value {
@@ -102,6 +104,11 @@ fn checks() -> Vec<Check> {
         ("hugging face", hugging_face),
         ("mwmbl index", mwmbl_index),
         ("purili index", purili_index),
+        ("rfc documents", rfc_documents),
+        ("manpage index", man_pages),
+        ("arxiv query cleaning", arxiv_query_cleaning),
+        ("query angles", query_angles),
+        ("rrf fusion", rrf_fusion),
         ("query relaxation", query_relaxation),
         ("intent sources", intent_sources),
         ("answer cache", answer_cache),
@@ -684,6 +691,111 @@ fn purili_index() -> Result<(), String> {
     want(r[0].snippet.contains("REPL"), || r[0].snippet.clone())
 }
 
+fn rfc_documents() -> Result<(), String> {
+    let r = sources::parse_rfc(&json(FIX_RFC));
+    want(r.len() == 2, || format!("{} rows", r.len()))?;
+    want(
+        r[0].url == "https://datatracker.ietf.org/doc/html/rfc9438",
+        || r[0].url.clone(),
+    )?;
+    want(
+        r[0].title == "RFC 9438: CUBIC for Fast and Long-Distance Networks",
+        || r[0].title.clone(),
+    )?;
+    want(r[0].published.as_deref() == Some("2026-05-20"), || {
+        format!("{:?}", r[0].published)
+    })?;
+    want(!r[0].snippet.contains('\n'), || {
+        "the abstract was not flattened".into()
+    })?;
+    // the filter is a number when the question names one, and one title term otherwise
+    want(sources::rfc_params("rfc 9438") == "name=rfc9438", || {
+        sources::rfc_params("rfc 9438")
+    })?;
+    want(
+        sources::rfc_params("tcp congestion control cubic rfc") == "title__icontains=congestion",
+        || sources::rfc_params("tcp congestion control cubic rfc"),
+    )
+}
+
+fn man_pages() -> Result<(), String> {
+    let r = sources::parse_man(&json(FIX_MAN));
+    want(r.len() == 3, || format!("{} rows", r.len()))?;
+    want(r[0].title == "systemd(1)", || r[0].title.clone())?;
+    want(r[0].url == "https://www.mankier.com/1/systemd", || r[0].url.clone())?;
+    want(r[1].title == "systemd.v(7)", || r[1].title.clone())?;
+    want(
+        sources::man_command("journalctl --vacuum-time").as_deref() == Some("journalctl"),
+        || format!("{:?}", sources::man_command("journalctl --vacuum-time")),
+    )
+}
+
+fn arxiv_query_cleaning() -> Result<(), String> {
+    want(
+        sources::clean_arxiv_query("attention is all you need transformer paper")
+            == "attention is all you need transformer",
+        || sources::clean_arxiv_query("attention is all you need transformer paper"),
+    )?;
+    // a question of nothing but meta words is not emptied
+    want(
+        sources::clean_arxiv_query("original paper") == "original paper",
+        || sources::clean_arxiv_query("original paper"),
+    )
+}
+
+fn query_angles() -> Result<(), String> {
+    let comparison = backends::decompose_query("sqlite vs duckdb analytics");
+    want(
+        comparison
+            == vec![
+                "sqlite vs duckdb analytics",
+                "sqlite duckdb analytics comparison benchmark",
+                "sqlite duckdb analytics tradeoff",
+            ],
+        || format!("{:?}", comparison),
+    )?;
+    let flags = backends::decompose_query("rg --files-with-matches");
+    want(flags.len() == 3 && flags[1] == "rg files-with-matches", || {
+        format!("{:?}", flags)
+    })?;
+    let short = backends::decompose_query("serde");
+    want(
+        short == vec!["serde", "serde documentation reference"],
+        || format!("{:?}", short),
+    )
+}
+
+fn rrf_fusion() -> Result<(), String> {
+    let first = vec![
+        Row::raw("shared doc alpha", "https://alpha.example/shared-doc", "the manual"),
+        Row::raw("shared doc beta", "https://beta.example/shared-doc", "the manual"),
+    ];
+    let second = vec![Row::raw(
+        "shared doc beta",
+        "https://beta.example/shared-doc",
+        "the manual",
+    )];
+    let got = backends::rrf_merge("shared doc", vec![first, second], 5);
+    want(got.len() == 2, || format!("{} rows", got.len()))?;
+    want(got[0].url == "https://beta.example/shared-doc", || {
+        got[0].url.clone()
+    })?;
+    // one page, one row, and every angle that found it is in the provenance
+    let again = backends::rrf_merge(
+        "shared doc",
+        vec![
+            vec![Row::raw("shared doc", "http://shared.example/doc/?utm_source=x", "")
+                .with_engines(vec!["brave".into()])],
+            vec![Row::raw("shared doc", "https://shared.example/doc", "the manual")
+                .with_engines(vec!["bing".into()])],
+        ],
+        5,
+    );
+    want(again.len() == 1 && again[0].engines == vec!["brave", "bing"], || {
+        format!("{:?}", again.iter().map(|r| r.engines.clone()).collect::<Vec<_>>())
+    })
+}
+
 fn query_relaxation() -> Result<(), String> {
     // a flag token loses its hyphens and nothing else
     want(
@@ -756,6 +868,7 @@ fn answer_cache() -> Result<(), String> {
         source: "web",
         category: "",
         broad: false,
+        deep: false,
         query: "asyncio cancellation",
     };
     let rows = vec![Row::raw(
@@ -785,6 +898,12 @@ fn answer_cache() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
     want(cache::off_flag(false, Some("1")), || {
         "1 did not switch the cache off".into()
+    })?;
+    // a deep answer is a different answer to the same words, so it never shares the file
+    let deep = cache::Key { deep: true, ..key };
+    let plain = cache::Key { deep: false, ..key };
+    want(cache::hash(&deep) != cache::hash(&plain), || {
+        "a deep answer shared the plain question's file".into()
     })
 }
 

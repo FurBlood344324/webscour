@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Added
+
+- Two keyless JSON sources: `--source man` (Mankier manpage index, title `name(section)` plus the
+  one-line description, retried once with the command word when a flag-heavy question finds no
+  page) and `--source rfc` (IETF Datatracker: `name=rfcNNNN` when the question names a number,
+  the most distinctive title term otherwise). `API_SOURCES` grows from 17 to 19.
+- `--deep` on `--source web`: the question is decomposed into two or three angles (a comparison
+  split, the relaxed flag spelling, the longest terms of a long question, a documentation angle
+  for a short one), each angle runs the full web chain in its own thread, and the draws are fused
+  by reciprocal rank (k = 60) before the clone collapse and the hybrid score. Refused with exit 2
+  beside `--fresh`, `--category` or `--broad`.
+- `rfc` in the intent table: a query naming `rfc`, `ietf`, `quic`, `bgp`, `tls`, `http2`, `http3`
+  or `tcp` asks the Datatracker in parallel with SearXNG.
+
+### Changed
+
+- arXiv is asked the query with its meta words (`paper`, `arxiv`, `preprint`, `study`,
+  `original`, `pdf`) removed, in the intent path and in `--source research`, so a sentence like
+  "lora low-rank adaptation original paper" no longer searches for "original" in an abstract.
+- The keyless fallbacks are asked the relaxed query and validated against it, so a flag-heavy
+  question (`rg --files-with-matches`) no longer discards every fallback row under the raw term.
+- The answer cache key carries the route: normal, broad and deep answers never share a file.
+- `util::pace` holds a lock around its stamp, so the parallel `--deep` angles still keep one live
+  upstream query per second.
+
 ## 0.4.0 - 2026-12-09
 
 Higher local index coverage, faster warm responses, and specialist zero-credit sources over the

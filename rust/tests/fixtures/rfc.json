@@ -1,0 +1,29 @@
+{
+ "meta": {
+  "limit": 5,
+  "offset": 0,
+  "total_count": 2
+ },
+ "objects": [
+  {
+   "name": "rfc9438",
+   "rfc": "9438",
+   "rfc_number": 9438,
+   "title": "CUBIC for Fast and Long-Distance Networks",
+   "pages": 28,
+   "time": "2026-05-20T15:44:26Z",
+   "std_level": "/api/v1/name/stdlevelname/ps/",
+   "abstract": "CUBIC is a standard TCP congestion control algorithm that uses a cubic function instead of a linear congestion window increase function to improve scalability and stability over fast and long-distance networks. CUBIC has been adopted as the default TCP congestion control algorithm by the Linux, Windows, and Apple stacks.\n\n This document updates the specification of CUBIC to include algorithmic improvements based on these implementations and recent academic work. Based on the extensive deployment experience with CUBIC, this document also moves the specification to the Standards Track and obsoletes RFC 8312. This document also updates RFC 5681, to allow for CUBIC's occasionally more aggressive sending behavior."
+  },
+  {
+   "name": "rfc8312",
+   "rfc": "8312",
+   "rfc_number": 8312,
+   "title": "CUBIC for Fast Long-Distance Networks",
+   "pages": 18,
+   "time": "2026-05-20T14:55:33Z",
+   "std_level": "/api/v1/name/stdlevelname/inf/",
+   "abstract": "CUBIC is an extension to the current TCP standards.  It differs from the current TCP standards only in the congestion control algorithm on the sender side.  In particular, it uses a cubic function instead of a linear window increase function of the current TCP standards to improve scalability and stability under fast and long-distance networks.  CUBIC and its predecessor algorithm have been adopted as defaults by Linux and have been used for many years.  This document provides a specification of CUBIC to enable third-party implementations and to solicit community feedback through experimentation on the performance of CUBIC."
+  }
+ ]
+}

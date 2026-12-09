@@ -174,6 +174,34 @@ fn every_keyless_fixture_carries_the_fact_a_reader_searches_for() {
 }
 
 #[test]
+fn the_rfc_and_manpage_fixtures_answer_the_question_they_were_captured_for() {
+    let rfc = sources::parse_rfc(&json("rfc.json"));
+    assert_eq!(rfc.len(), 2);
+    assert_eq!(
+        rfc[0].url,
+        "https://datatracker.ietf.org/doc/html/rfc9438"
+    );
+    assert_eq!(
+        rfc[0].title,
+        "RFC 9438: CUBIC for Fast and Long-Distance Networks"
+    );
+    assert_eq!(rfc[0].published.as_deref(), Some("2026-05-20"));
+    assert!(rfc[0].snippet.starts_with("CUBIC is a standard TCP"));
+    assert!(!rfc[0].snippet.contains('\n'), "the abstract was not flattened");
+    // the second document spells no `rfc` string: the numeric field names it
+    assert_eq!(rfc[1].title, "RFC 8312: CUBIC for Fast Long-Distance Networks");
+    assert_eq!(rfc[1].published.as_deref(), Some("2026-05-20"));
+
+    let man = sources::parse_man(&json("man.json"));
+    assert_eq!(man.len(), 3, "the result with no url is not a page");
+    assert_eq!(man[0].title, "systemd(1)");
+    assert_eq!(man[0].url, "https://www.mankier.com/1/systemd");
+    assert_eq!(man[0].snippet, "systemd system and service manager");
+    assert_eq!(man[1].title, "systemd.v(7)");
+    assert_eq!(man[2].title, "systemd-run(1)");
+}
+
+#[test]
 fn feeds_keep_the_date_and_drop_the_repeated_outlet() {
     let rss = sources::parse_rss(&fixture("rss.xml"));
     assert_eq!(rss[0].title, "Story one");
@@ -203,6 +231,7 @@ fn the_renderer_is_the_numbered_format_with_an_engine_tag() {
 #[test]
 fn the_source_table_is_complete_and_the_help_matches_it() {
     let help = sources::sources_help();
+    assert_eq!(sources::API_SOURCES.len(), 19);
     for name in sources::API_SOURCES {
         assert!(sources::fetcher(name).is_some(), "{} has no fetcher", name);
         if name != "arxiv-api" {
