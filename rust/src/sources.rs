@@ -30,7 +30,7 @@ const JSON_ACCEPT: &str = "application/json";
 
 /// The names `--source` accepts from the API table. `arxiv` is the API route already
 /// (`export.arxiv.org`), so `arxiv-api` is an alias for it rather than a second implementation.
-pub const API_SOURCES: [&str; 14] = [
+pub const API_SOURCES: [&str; 17] = [
     "wikipedia",
     "openalex",
     "crossref",
@@ -43,6 +43,9 @@ pub const API_SOURCES: [&str; 14] = [
     "crates",
     "devto",
     "wayback",
+    "mdn",
+    "archwiki",
+    "hf",
     "googlenews",
     "bbc",
 ];
@@ -622,6 +625,121 @@ pub fn parse_wayback(doc: &Value) -> Vec<Row> {
     out
 }
 
+/// MDN `api/v1/search`. `mdn_url` is a site path, so the origin is put back in front of it.
+/// A document without one is not a page a reader can open, and it is dropped.
+pub fn parse_mdn(doc: &Value) -> Vec<Row> {
+    let mut out = Vec::new();
+    for d in get_arr(doc, "documents") {
+        let mdn_url = get_str(d, "mdn_url");
+        if mdn_url.is_empty() {
+            continue;
+        }
+        let url = if mdn_url.starts_with("http") {
+            mdn_url.to_string()
+        } else {
+            format!("https://developer.mozilla.org{}", mdn_url)
+        };
+        let title = get_str(d, "title");
+        let title = if title.is_empty() { mdn_url } else { title };
+        out.push(Row::new(title, &url, get_str(d, "summary")));
+    }
+    out
+}
+
+/// MediaWiki `list=search`. The snippet carries `<span class="searchmatch">` highlight markup.
+/// A title keeps its slash: `Systemd/Journal` is a subpage, not a path to escape.
+pub fn parse_archwiki(doc: &Value) -> Vec<Row> {
+    let mut out = Vec::new();
+    let query = doc.get("query").unwrap_or(&Value::Null);
+    for it in get_arr(query, "search") {
+        let title = get_str(it, "title");
+        if title.is_empty() {
+            continue;
+        }
+        let slug = util::quote(&title.replace(' ', "_"), "()_,-/");
+        out.push(Row::new(
+            title,
+            &format!("https://wiki.archlinux.org/title/{}", slug),
+            &strip_tags(get_str(it, "snippet")),
+        ));
+    }
+    out
+}
+
+/// Hugging Face's model search: a bare array, and `pipeline_tag` can be null on a model that has
+/// not been tagged. The snippet says what the numbers mean, so a row reads without the JSON.
+pub fn parse_hf(doc: &Value) -> Vec<Row> {
+    let mut out = Vec::new();
+    for m in doc.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        let id = get_str(m, "id");
+        if id.is_empty() {
+            continue;
+        }
+        let pipeline = get_str(m, "pipeline_tag");
+        let downloads = m.get("downloads").and_then(Value::as_u64).unwrap_or(0);
+        let likes = m.get("likes").and_then(Value::as_u64).unwrap_or(0);
+        let mut parts: Vec<String> = Vec::new();
+        if !pipeline.is_empty() {
+            parts.push(pipeline.to_string());
+        }
+        parts.push(format!("{} downloads", downloads));
+        parts.push(format!("{} likes", likes));
+        out.push(Row::new(
+            id,
+            &format!("https://huggingface.co/{}", id),
+            &parts.join(" \u{b7} "),
+        ));
+    }
+    out
+}
+
+/// Mwmbl answers an array, and its title and extract are fragment lists (`[{"value": "..."}]`)
+/// so the engine can mark the words it matched: joining the values is the row.
+pub fn parse_mwmbl(doc: &Value) -> Vec<Row> {
+    let mut out = Vec::new();
+    for item in doc.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        let url = get_str(item, "url").trim();
+        if url.is_empty() {
+            continue;
+        }
+        let title = fragments(item.get("title"));
+        let title = if title.is_empty() { url.to_string() } else { title };
+        out.push(Row::raw(&title, url, &fragments(item.get("extract"))));
+    }
+    out
+}
+
+/// Purili answers `{"results": [{title, url, description}]}`, one object per row.
+pub fn parse_purili(doc: &Value) -> Vec<Row> {
+    let mut out = Vec::new();
+    for r in get_arr(doc, "results") {
+        let url = get_str(r, "url").trim();
+        if url.is_empty() {
+            continue;
+        }
+        let title = get_str(r, "title");
+        let title = if title.is_empty() { url.to_string() } else { title.to_string() };
+        out.push(Row::raw(&title, url, get_str(r, "description")));
+    }
+    out
+}
+
+/// A fragment list as one string. A plain string is read as itself, because one endpoint may
+/// answer the same field either way and neither spelling is an error.
+fn fragments(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|i| match i {
+                Value::String(s) => s.clone(),
+                other => get_str(other, "value").to_string(),
+            })
+            .collect(),
+        _ => String::new(),
+    }
+}
+
 /// RSS 2.0 and Atom, the two shapes a news feed uses. Returns rows with a real date.
 pub fn parse_rss(xml_text: &str) -> Vec<Row> {
     let doc = match roxmltree::Document::parse(xml_text) {
@@ -1016,6 +1134,70 @@ pub fn wayback(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
     Ok(rows)
 }
 
+/// MDN's documentation search: the one source that answers a web-platform question with the
+/// page that defines the thing rather than a blog post about it.
+pub fn mdn(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
+    let url = format!(
+        "https://developer.mozilla.org/api/v1/search?q={}&size={}",
+        util::quote_plus(query),
+        limit
+    );
+    let doc = net::get_json(&url, Some(JSON_ACCEPT), net::TIMEOUT)?;
+    let mut rows = parse_mdn(&doc);
+    rows.truncate(limit);
+    Ok(rows)
+}
+
+/// MediaWiki `list=search` on the Arch wiki: the manual a Linux question is answered from.
+pub fn archwiki(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
+    let url = format!(
+        "https://wiki.archlinux.org/api.php?action=query&list=search&srsearch={}&srlimit={}&format=json",
+        util::quote_plus(query),
+        limit
+    );
+    let doc = net::get_json(&url, Some(JSON_ACCEPT), net::TIMEOUT)?;
+    let mut rows = parse_archwiki(&doc);
+    rows.truncate(limit);
+    Ok(rows)
+}
+
+/// Hugging Face's model search: the model card, by downloads and likes.
+pub fn hf(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
+    let url = format!(
+        "https://huggingface.co/api/models?search={}&limit={}",
+        util::quote_plus(query),
+        limit
+    );
+    let doc = net::get_json(&url, Some(JSON_ACCEPT), net::TIMEOUT)?;
+    let mut rows = parse_hf(&doc);
+    rows.truncate(limit);
+    Ok(rows)
+}
+
+/// Mwmbl's index, keyless and fast enough to ask before a scraper: one JSON call, no page.
+pub fn mwmbl(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
+    let url = format!(
+        "https://mwmbl.org/api/v1/search/?s={}",
+        util::quote_plus(query)
+    );
+    let doc = net::get_json(&url, Some(JSON_ACCEPT), net::TIMEOUT)?;
+    let mut rows = parse_mwmbl(&doc);
+    rows.truncate(limit);
+    Ok(rows)
+}
+
+/// Purili's index: the same shape of call as Mwmbl, and its own crawl behind it.
+pub fn purili(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
+    let url = format!(
+        "https://puri.li/api/search?q={}&page=1",
+        util::quote_plus(query)
+    );
+    let doc = net::get_json(&url, Some(JSON_ACCEPT), net::TIMEOUT)?;
+    let mut rows = parse_purili(&doc);
+    rows.truncate(limit);
+    Ok(rows)
+}
+
 pub fn googlenews(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
     let url = format!(
         "https://news.google.com/rss/search?hl=en-US&gl=US&ceid=US:en&q={}",
@@ -1080,6 +1262,9 @@ pub fn fetcher(name: &str) -> Option<Fetcher> {
         "crates" => crates,
         "devto" => devto,
         "wayback" => wayback,
+        "mdn" => mdn,
+        "archwiki" => archwiki,
+        "hf" => hf,
         "googlenews" => googlenews,
         "bbc" => bbc,
         _ => return None,
@@ -1418,6 +1603,80 @@ convolutional neural networks. </summary>
         assert_eq!(row.url, "https://ex.com/a");
         assert_eq!(row.published.as_deref(), Some("2026-03-04"));
         assert!(parse_rss("<rss><channel><item>").is_empty());
+    }
+
+    #[test]
+    fn mdn_builds_the_site_url_and_drops_a_document_without_one() {
+        let doc = v(r#"{"documents":[
+            {"mdn_url":"/en-US/docs/Web/CSS/Guides/Grid_layout","title":"CSS grid layout",
+             "summary":"The grid module."},
+            {"title":"no path","summary":"x"}]}"#);
+        let rows = parse_mdn(&doc);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].url,
+            "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Grid_layout"
+        );
+        assert_eq!(rows[0].title, "CSS grid layout");
+        assert!(rows[0].published.is_none());
+    }
+
+    #[test]
+    fn archwiki_keeps_a_subpage_slash_and_strips_the_highlight() {
+        let doc = v(r#"{"query":{"search":[
+            {"title":"Systemd/Journal","snippet":"the <span class=\"searchmatch\">journal</span> binary"},
+            {"title":"Pacman/Tips","snippet":"<b>pacman</b> tips"}]}}"#);
+        let rows = parse_archwiki(&doc);
+        assert_eq!(rows[0].url, "https://wiki.archlinux.org/title/Systemd/Journal");
+        assert_eq!(rows[0].snippet, "the journal binary");
+        assert_eq!(rows[1].url, "https://wiki.archlinux.org/title/Pacman/Tips");
+        assert!(!rows[1].snippet.contains('<'), "markup reached the snippet");
+        assert!(parse_archwiki(&v(r#"{"query":{"search":[]}}"#)).is_empty());
+    }
+
+    #[test]
+    fn hf_reads_the_numbers_and_a_null_pipeline_tag() {
+        let doc = v(r#"[{"id":"org/model","pipeline_tag":"text-generation","downloads":580023,"likes":6949},
+            {"id":"org/untagged","pipeline_tag":null,"downloads":0,"likes":2}]"#);
+        let rows = parse_hf(&doc);
+        assert_eq!(rows[0].url, "https://huggingface.co/org/model");
+        assert_eq!(
+            rows[0].snippet,
+            "text-generation \u{b7} 580023 downloads \u{b7} 6949 likes"
+        );
+        // a null tag does not become an empty field with a separator in front of it
+        assert_eq!(rows[1].snippet, "0 downloads \u{b7} 2 likes");
+        assert!(parse_hf(&v(r#"[{"id":""}]"#)).is_empty());
+        assert!(parse_hf(&v(r#"[]"#)).is_empty());
+    }
+
+    #[test]
+    fn mwmbl_joins_its_fragment_lists() {
+        let doc = v(r#"[{"url":"https://ex.com/a","title":[{"value":"Rust "},{"value":"serde"}],
+            "extract":[{"value":"the "},{"value":"docs"}]},
+            {"url":"https://ex.com/b","title":"plain string","extract":"plain extract"},
+            {"url":"","title":[{"value":"dropped"}]}]"#);
+        let rows = parse_mwmbl(&doc);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Rust serde");
+        assert_eq!(rows[0].snippet, "the docs");
+        // the same field may arrive as a plain string; it is read as itself
+        assert_eq!(rows[1].title, "plain string");
+        assert_eq!(rows[1].snippet, "plain extract");
+        assert!(parse_mwmbl(&v(r#"{ "not": "an array" }"#)).is_empty());
+    }
+
+    #[test]
+    fn purili_reads_the_results_array() {
+        let doc = v(r#"{"results":[{"title":"serde - Rust","url":"https://docs.rs/serde",
+            "description":"the crate"},{"title":"","url":"https://ex.com/no-title","description":""},
+            {"title":"no url","url":""}]}"#);
+        let rows = parse_purili(&doc);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].url, "https://docs.rs/serde");
+        assert_eq!(rows[0].snippet, "the crate");
+        assert_eq!(rows[1].title, "https://ex.com/no-title");
+        assert!(parse_purili(&v(r#"{"results":[]}"#)).is_empty());
     }
 
     #[test]

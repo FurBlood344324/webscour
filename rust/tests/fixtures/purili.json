@@ -1,0 +1,28 @@
+{
+ "results": [
+  {
+   "id": "crawled-0-1",
+   "title": "JSON to Rust Serde",
+   "url": "https://transform.tools/json-to-rust-serde",
+   "displayUrl": "transform.tools › json-to-rust-serde",
+   "description": "An online REPL for converting JSON to Rust Serde Structs.",
+   "source": "crawled"
+  },
+  {
+   "id": "crawled-1-1",
+   "title": "JSON to Rust Serde struct converter",
+   "url": "https://netfisher.com/tools/json-to-rust-serde",
+   "displayUrl": "netfisher.com › tools › json-to-rust-serde",
+   "description": "JSON to Rust Serde struct converter",
+   "source": "crawled"
+  },
+  {
+   "id": "crawled-2-1",
+   "title": "serde - Rust",
+   "url": "https://docs.rs/serde/1.0.168/serde",
+   "displayUrl": "docs.rs › serde › 1.0.168 › serde",
+   "description": "…Design Where many other languages rely on runtime reflection for serializing data, Serde is instead built on Rust's powerful trait system.",
+   "source": "crawled"
+  }
+ ]
+}

@@ -1,0 +1,28 @@
+{
+ "batchcomplete": "",
+ "query": {
+  "searchinfo": {
+   "totalhits": 164
+  },
+  "search": [
+   {
+    "ns": 0,
+    "title": "Systemd",
+    "pageid": 10292,
+    "size": 53923,
+    "wordcount": 7821,
+    "snippet": "[[de:<span class=\"searchmatch\">Systemd</span>]]\n[[es:<span class=\"searchmatch\">Systemd</span>]]\n",
+    "timestamp": "2026-11-26T22:04:21Z"
+   },
+   {
+    "ns": 0,
+    "title": "Systemd/Journal",
+    "pageid": 28478,
+    "size": 15184,
+    "wordcount": 2171,
+    "snippet": "[[es:<span class=\"searchmatch\">Systemd</span>]]\n[[fr:<span class=\"searchmatch\">Systemd</span>]]\n",
+    "timestamp": "2026-07-09T12:52:47Z"
+   }
+  ]
+ }
+}
