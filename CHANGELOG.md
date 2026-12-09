@@ -1,31 +1,61 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 - 2026-12-09
+
+Clone collapse v2, coverage-gated multi-engine consensus, plain-English mirror demotion, `--source man` and `--source rfc`, and `--deep` multi-angle reciprocal rank fusion over the same four dependencies and output contract.
 
 ### Added
 
 - Two keyless JSON sources: `--source man` (Mankier manpage index, title `name(section)` plus the
-  one-line description, retried once with the command word when a flag-heavy question finds no
-  page) and `--source rfc` (IETF Datatracker: `name=rfcNNNN` when the question names a number,
-  the most distinctive title term otherwise). `API_SOURCES` grows from 17 to 19.
+  one-line description, strict `http://`/`https://` URL check, retried once with the command word
+  when a flag-heavy question finds no page) and `--source rfc` (IETF Datatracker: `name=rfcNNNN`
+  when the question names a number including `rfc9438`, `rfc 9438` or `rfc-9438`, the most
+  distinctive title term otherwise). `API_SOURCES` grows from 17 to 19.
 - `--deep` on `--source web`: the question is decomposed into two or three angles (a comparison
   split, the relaxed flag spelling, the longest terms of a long question, a documentation angle
-  for a short one), each angle runs the full web chain in its own thread, and the draws are fused
-  by reciprocal rank (k = 60) before the clone collapse and the hybrid score. Refused with exit 2
-  beside `--fresh`, `--category` or `--broad`.
+  for a short one; Unicode/Turkish safe), each angle runs the full web chain in its own thread,
+  and the draws are fused by reciprocal rank (k = 60) summed across collapsed clone families
+  (with per-draw deduplication) before the hybrid score. Refused with exit 2 beside `--fresh`,
+  `--category` or `--broad`.
 - `rfc` in the intent table: a query naming `rfc`, `ietf`, `quic`, `bgp`, `tls`, `http2`, `http3`
   or `tcp` asks the Datatracker in parallel with SearXNG.
+- Multi-engine consensus bonus in `row_score`: `+1` for 2 distinct non-empty engines and `+2` for
+  3+, gated on deep URLs with no script mismatch and at least one strong term hit (leaving
+  `rank_score` 3/1/2 weights untouched).
+- Plain-English foreign-mirror demotion (`-2` in `row_score`): demotes non-English doc mirrors
+  (leading mirror locale on doc hosts/paths or non-English ccTLD on doc hosts) only when the query
+  is plain ASCII English with no language word; 100% inert on Turkish diacritics and non-Latin
+  queries.
 
 ### Changed
 
+- Clone Collapse v2 and URL canonicalization: folds trailing `/index.html`, `/index.htm` and
+  `/index.php`, lowercases path keys, handles doc roots (`doc`, `docs`, `pandas-docs`, `devdocs`,
+  `projects/<name>`), interior versions and `<version>/<locale>` paths, orders version bands
+  (`stable`/`latest`/`current` > unversioned > numbered including `N.M.x` > `master`/`main`/
+  `dev`/`devdocs`/`next`/`nightly`), collapses `docs.rs` crate roots, and scopes cross-host
+  `docs.` folding to versioned or doc-rooted pages so `docs.github.com/` and `github.com/` stay
+  separate.
 - arXiv is asked the query with its meta words (`paper`, `arxiv`, `preprint`, `study`,
-  `original`, `pdf`) removed, in the intent path and in `--source research`, so a sentence like
+  `original`, `pdf`) removed, in both the intent path and `--source research`, so a sentence like
   "lora low-rank adaptation original paper" no longer searches for "original" in an abstract.
 - The keyless fallbacks are asked the relaxed query and validated against it, so a flag-heavy
   question (`rg --files-with-matches`) no longer discards every fallback row under the raw term.
 - The answer cache key carries the route: normal, broad and deep answers never share a file.
-- `util::pace` holds a lock around its stamp, so the parallel `--deep` angles still keep one live
-  upstream query per second.
+- `util::pace` holds a process-wide mutex around its stamp, so parallel `--deep` angles still keep
+  one live upstream query per second.
+
+### Measured
+
+- 40 labelled queries (v1 suite, cold `--no-cache`, 2026-12-09): 31/40 hit at 3 (77.5 %), 26/40
+  rank 1 (65.0 %), 40/40 answered (100 %), median 1.28 s, 0/120 bare-root rows (0 %), 0/120
+  foreign-script rows (0 %), 2.40 average distinct hosts in top 3.
+- 30 labelled queries (v2 suite: Turkish, comparison, research, debugging; cold `--no-cache`,
+  2026-12-09): 23/30 hit at 3 (76.7 %), 19/30 rank 1 (63.3 %), 30/30 answered (100 %), 0 %
+  bare-root, 0 % foreign-script; Turkish 10/10 (8 rank 1), comparison 8/8 (7 rank 1), debugging
+  3/6 (`rg --files-with-matches` and `tcp cubic rfc` at rank 1).
+- Offline suite: 141 lib + 12 bin + 29 fixture tests (182 total), 63 compiled-in `--self-test`
+  checks, clippy clean (`-D warnings`), 4 direct dependencies unchanged.
 
 ## 0.4.0 - 2026-12-09
 

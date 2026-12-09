@@ -159,9 +159,9 @@ The page verbs (`fetch`, `pdf`, `map`, `crawl`) are not here; they live in Firec
 
 ```bash
 cd rust
-cargo test --release              # 116 tests: pure parsers, ranking, fusion plus fixtures, offline
+cargo test --release              # 182 tests: pure parsers, ranking, fusion plus fixtures, offline
 cargo clippy --release --all-targets
-./target/release/wsc --self-test  # 47 checks, compiled in
+./target/release/wsc --self-test  # 63 checks, compiled in
 ```
 
 The eval is a release-time measurement, not a gate: 40 labelled queries, hit at 3, median latency.
