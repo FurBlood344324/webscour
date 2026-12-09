@@ -131,15 +131,124 @@ pub fn on_topic(query: &str, rows: &[crate::row::Row]) -> Vec<crate::row::Row> {
         .collect()
 }
 
-/// Keep the row order, drop a repeated url (fragment ignored, trailing slash ignored).
-pub fn dedupe(rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for r in rows {
-        let key = r.url.split('#').next().unwrap_or("").trim_end_matches('/').to_string();
-        if seen.insert(key) {
-            out.push(r);
+// ------------------------------------------------------------------ url shape
+
+/// A query parameter that says where a click came from, never which page it opened.
+pub fn is_tracking_param(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("utm_")
+        || matches!(n.as_str(), "fbclid" | "gclid" | "mc_cid" | "mc_eid" | "ref_src")
+}
+
+/// The url as it should be compared: no fragment, no tracking parameters. Everything else
+/// stays as written, because `/topic` and `/topic/2` are two pages, not one.
+pub fn strip_url_noise(url: &str) -> String {
+    let mut out = url.trim().to_string();
+    if let Some(i) = out.find('#') {
+        out.truncate(i);
+    }
+    if let Some(i) = out.find('?') {
+        let head = out[..i].to_string();
+        let kept: Vec<&str> = out[i + 1..]
+            .split('&')
+            .filter(|p| !p.is_empty())
+            .filter(|p| !is_tracking_param(p.split('=').next().unwrap_or("")))
+            .collect();
+        out = if kept.is_empty() {
+            head
+        } else {
+            format!("{}?{}", head, kept.join("&"))
+        };
+    }
+    out
+}
+
+/// The key two rows share when they are one page written two ways: the scheme, a leading
+/// `www.`, a default port, the fragment, the tracking parameters and a trailing slash all drop
+/// out. A meaningful query (`?page=2`) is part of the page and stays.
+pub fn canonical_key(url: &str) -> String {
+    let clean = strip_url_noise(url);
+    let start = clean.find("://").map(|i| i + 3).unwrap_or(0);
+    let scheme = if start >= 3 {
+        clean[..start - 3].to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    let rest = &clean[start..];
+    let split = rest.find(['/', '?']).unwrap_or(rest.len());
+    let authority = rest[..split]
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let authority = match authority.rsplit_once(':') {
+        Some((host, port))
+            if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") =>
+        {
+            host.to_string()
         }
+        _ => authority,
+    };
+    let authority = authority.strip_prefix("www.").unwrap_or(authority.as_str());
+    let tail = &rest[split..];
+    let (path, query) = match tail.find('?') {
+        Some(i) => (&tail[..i], &tail[i..]),
+        None => (tail, ""),
+    };
+    format!("{}{}{}", authority, path.trim_end_matches('/'), query)
+}
+
+/// How cleanly a row states itself: `https` is the scheme the page really has, and a snippet or
+/// a date is evidence a duplicate without one does not carry.
+fn cleanliness(row: &crate::row::Row) -> i32 {
+    let mut score = 0;
+    if row.url.starts_with("https://") {
+        score += 2;
+    }
+    if !row.snippet.trim().is_empty() {
+        score += 1;
+    }
+    if row.published.as_deref().map(|p| !p.is_empty()).unwrap_or(false) {
+        score += 1;
+    }
+    score
+}
+
+/// The union of two provenance lists: first-seen order, no duplicate, no blank.
+fn union_engines(into: &mut Vec<String>, extra: &[String]) {
+    for name in extra {
+        if !name.is_empty() && !into.contains(name) {
+            into.push(name.clone());
+        }
+    }
+}
+
+/// One row per page. The canonical key decides what a page is, the cleaner row is the one kept,
+/// and the provenance of both is kept: the same page over https with a snippet wins over its
+/// http twin without one, and `[brave,bing]` from two draws still says who found it.
+pub fn dedupe(rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out: Vec<crate::row::Row> = Vec::new();
+    for mut row in rows {
+        // The row that survives carries the clean spelling, so a fragment or a tracking tail
+        // does not reach the output through the row that happened to be cleaner.
+        row.url = strip_url_noise(&row.url);
+        let key = canonical_key(&row.url);
+        let Some(&i) = seen.get(&key) else {
+            seen.insert(key, out.len());
+            out.push(row);
+            continue;
+        };
+        let previous = out[i].clone();
+        let mut engines = previous.engines.clone();
+        union_engines(&mut engines, &row.engines);
+        let mut kept = if cleanliness(&row) > cleanliness(&previous) {
+            row
+        } else {
+            previous
+        };
+        kept.engines = engines;
+        out[i] = kept;
     }
     out
 }
@@ -315,6 +424,318 @@ fn path_of(url: &str) -> String {
     rest[..end].to_ascii_lowercase()
 }
 
+/// The non-empty path segments of a url, as written: no case folding, because a locale and a
+/// version are compared case-insensitively but two paths are not the same page when they differ
+/// in case.
+fn path_segments(url: &str) -> Vec<String> {
+    let clean = strip_url_noise(url);
+    let start = clean.find("://").map(|i| i + 3).unwrap_or(0);
+    let rest = &clean[start..];
+    let split = rest.find('/').unwrap_or(rest.len());
+    rest[split..]
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// A url with no path at all: the front page of a site. On a multi-term query it is almost
+/// never the page that answers the question, whatever its title promises.
+pub fn is_bare_root(url: &str) -> bool {
+    let path = path_of(url);
+    path.is_empty() || path == "/"
+}
+
+/// Hosts whose front page is a directory of pages, never the answer itself.
+const PLATFORM_HOSTS: [&str; 12] = [
+    "github.com",
+    "gitlab.com",
+    "velog.io",
+    "labex.io",
+    "geeksforgeeks.org",
+    "kdnuggets.com",
+    "stackoverflow.com",
+    "medium.com",
+    "dev.to",
+    "reddit.com",
+    "wikipedia.org",
+    "tistory.com",
+];
+
+/// True for a host that holds many pages under one front door: a docs host, a forum host, or a
+/// platform whose front page is a directory.
+fn is_platform_host(host: &str) -> bool {
+    let h = host.strip_prefix("www.").unwrap_or(host);
+    h.starts_with("docs.")
+        || h.starts_with("forums.")
+        || h.starts_with("forum.")
+        || PLATFORM_HOSTS
+            .iter()
+            .any(|p| h == *p || h.ends_with(&format!(".{}", p)))
+}
+
+// ------------------------------------------------------------------ script
+
+/// The writing system of one character, as far as a search query cares.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Script {
+    Latin,
+    Cyrillic,
+    Han,
+    Hangul,
+    Arabic,
+    Other,
+}
+
+fn script_of(ch: char) -> Script {
+    match ch as u32 {
+        0x0041..=0x005A | 0x0061..=0x007A | 0x00C0..=0x024F | 0x1E00..=0x1EFF => Script::Latin,
+        0x0400..=0x052F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => Script::Cyrillic,
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F => {
+            Script::Han
+        }
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7AF => Script::Hangul,
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
+            Script::Arabic
+        }
+        _ => Script::Other,
+    }
+}
+
+/// The scripts a query is written in, one entry each. Empty when it carries no letter at all.
+fn query_scripts(query: &str) -> Vec<Script> {
+    let mut out: Vec<Script> = Vec::new();
+    for ch in query.chars().filter(|c| c.is_alphabetic()) {
+        let s = script_of(ch);
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Non-Latin letters in `text` that the query does not speak.
+fn foreign_letters(text: &str, allowed: &[Script]) -> usize {
+    text.chars()
+        .filter(|c| c.is_alphabetic())
+        .filter(|c| {
+            let s = script_of(*c);
+            s != Script::Latin && !allowed.contains(&s)
+        })
+        .count()
+}
+
+/// Locale segments a documentation site puts in front of the path. Latin up front and the
+/// rest after it, only because the list reads better in that order.
+const CLONE_LOCALES: [&str; 14] = [
+    "en", "en-us", "en-gb", "ko", "zh", "zh-cn", "zh-tw", "ja", "fr", "de", "es", "ru", "pt",
+    "cs",
+];
+
+/// Locale segments that cannot serve a Latin-script query, whatever the page says.
+const FOREIGN_LOCALES: [&str; 7] = ["ko", "zh", "zh-cn", "zh-tw", "ja", "ru", "cs"];
+
+fn locale_script(locale: &str) -> Script {
+    match locale {
+        "ru" => Script::Cyrillic,
+        "ko" => Script::Hangul,
+        "zh" | "zh-cn" | "zh-tw" | "ja" => Script::Han,
+        _ => Script::Latin,
+    }
+}
+
+/// The locale segment a url opens with, if it opens with one.
+fn leading_locale(url: &str) -> Option<String> {
+    let first = path_segments(url).into_iter().next()?;
+    let lower = first.to_ascii_lowercase();
+    if CLONE_LOCALES.contains(&lower.as_str()) {
+        Some(lower)
+    } else {
+        None
+    }
+}
+
+/// True when a row is written in a script the query is not: a Hangul blog under a Latin
+/// technical query is noise, whatever its title claims. A Turkish query is a Latin query, so
+/// `şğüöçı` never counts as foreign, and a query that carries a non-Latin script keeps that
+/// script: the penalty is about a mismatch, not about English.
+///
+/// The bar is the one measured in the live tests: four foreign letters in the title are enough,
+/// and so is more than fifteen percent of the title plus snippet.
+pub fn script_mismatch(query: &str, row: &crate::row::Row) -> bool {
+    let allowed = query_scripts(query);
+    if allowed.is_empty() {
+        return false;
+    }
+    if foreign_letters(&row.title, &allowed) >= 4 {
+        return true;
+    }
+    let blob = format!("{} {}", row.title, row.snippet);
+    let total = blob.chars().filter(|c| c.is_alphabetic()).count();
+    let foreign = foreign_letters(&blob, &allowed);
+    if total > 0 && foreign * 100 > total * 15 {
+        return true;
+    }
+    let latin_query = allowed.iter().all(|s| *s == Script::Latin);
+    latin_query
+        && leading_locale(&row.url)
+            .map(|l| FOREIGN_LOCALES.contains(&l.as_str()))
+            .unwrap_or(false)
+}
+
+/// The rows that count as an answer on their own: a deep page whose script matches the query.
+pub fn clean_rows(query: &str, rows: &[crate::row::Row]) -> usize {
+    rows.iter()
+        .filter(|r| !is_bare_root(&r.url) && !script_mismatch(query, r))
+        .count()
+}
+
+// ------------------------------------------------------------------ clones
+
+/// The parts of a url the clone rules read: the host, a leading locale, a leading version, and
+/// everything after them.
+struct CloneShape {
+    key: String,
+    locale: Option<String>,
+    version: Option<String>,
+}
+
+/// A path segment that names a documentation version rather than a page: `4.2`, `3`, `v1`,
+/// `v2.1`, `latest`, `stable`. A four-digit number is a year on a permalink (`/2024/05/post`),
+/// so it never counts: dropping it would fold two articles into one.
+fn is_version_segment(seg: &str) -> bool {
+    let s = seg.to_ascii_lowercase();
+    if matches!(s.as_str(), "latest" | "stable" | "current") {
+        return true;
+    }
+    let digits = s.strip_prefix('v').unwrap_or(s.as_str());
+    if digits.is_empty()
+        || !digits.chars().any(|c| c.is_ascii_digit())
+        || !digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+    {
+        return false;
+    }
+    s.starts_with('v') || digits.contains('.') || digits.len() <= 3
+}
+
+fn clone_shape(url: &str) -> CloneShape {
+    let segs = path_segments(url);
+    let mut i = 0;
+    let locale = match segs.first() {
+        Some(s) if CLONE_LOCALES.contains(&s.to_ascii_lowercase().as_str()) => {
+            i += 1;
+            Some(s.to_ascii_lowercase())
+        }
+        _ => None,
+    };
+    let mut version: Option<String> = None;
+    let mut stripped = 0;
+    while stripped < 2 {
+        match segs.get(i) {
+            Some(s) if is_version_segment(s) => {
+                if version.is_none() {
+                    version = Some(s.to_ascii_lowercase());
+                }
+                i += 1;
+                stripped += 1;
+            }
+            _ => break,
+        }
+    }
+    let host = host_of(url);
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    let clean = strip_url_noise(url);
+    let query = clean.find('?').map(|q| clean[q..].to_string()).unwrap_or_default();
+    CloneShape {
+        key: format!("{}|{}|{}", host, segs[i..].join("/"), query),
+        locale,
+        version,
+    }
+}
+
+/// How new a version segment is. `latest` and `stable` point at the current docs and outrank
+/// any number; an unversioned path is the current docs as well and sits just under them.
+fn version_rank(version: Option<&str>) -> (u32, u32, u32) {
+    const TOP: u32 = u32::MAX;
+    let Some(v) = version else {
+        return (TOP - 1, 0, 0);
+    };
+    if matches!(v, "latest" | "stable" | "current") {
+        return (TOP, 0, 0);
+    }
+    let mut parts = v
+        .trim_start_matches('v')
+        .split('.')
+        .filter_map(|p| p.parse::<u32>().ok());
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+/// How well a clone's locale serves the query: the no-locale url is the canonical page, a
+/// locale written in the query's script is next, and a locale in another script loses.
+fn locale_preference(query: &str, locale: Option<&str>) -> i32 {
+    let Some(l) = locale else {
+        return 2;
+    };
+    let allowed = query_scripts(query);
+    let script = locale_script(l);
+    let latin_query = allowed.is_empty() || allowed.iter().all(|s| *s == Script::Latin);
+    if latin_query {
+        if script != Script::Latin {
+            0
+        } else if matches!(l, "en" | "en-us" | "en-gb") {
+            2
+        } else {
+            1
+        }
+    } else if allowed.contains(&script) {
+        2
+    } else {
+        0
+    }
+}
+
+fn clone_rank(query: &str, url: &str) -> (i32, (u32, u32, u32)) {
+    let shape = clone_shape(url);
+    (
+        locale_preference(query, shape.locale.as_deref()),
+        version_rank(shape.version.as_deref()),
+    )
+}
+
+/// Locale and version clones of one documentation page as one row: `/en/6.1/topics/x/`,
+/// `/en/6.0/topics/x/` and `/ko/6.1/topics/x/` are the same page. The locale that matches the
+/// query's script wins, then the newest version, and the provenance of the lost clones is kept.
+pub fn collapse_clones(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out: Vec<crate::row::Row> = Vec::new();
+    for row in rows {
+        let key = clone_shape(&row.url).key;
+        let Some(&i) = seen.get(&key) else {
+            seen.insert(key, out.len());
+            out.push(row);
+            continue;
+        };
+        let previous = out[i].clone();
+        let mut engines = previous.engines.clone();
+        union_engines(&mut engines, &row.engines);
+        let mut kept = if clone_rank(query, &row.url) > clone_rank(query, &previous.url) {
+            row
+        } else {
+            previous
+        };
+        kept.engines = engines;
+        out[i] = kept;
+    }
+    out
+}
+
 /// The score a row is sorted by: [`evidence_score`], with its sign flipped when the query asks
 /// for a comparison or an opinion. A comparison question wants the page that weighs both sides,
 /// and every rule in `evidence_score` rewards the page that belongs to one of them, so on such a
@@ -365,15 +786,209 @@ fn host_names_subject(host: &str, words: &[String]) -> bool {
     })
 }
 
-/// Stable sort by [`rank_score`], highest first: equal scores keep the order the engine gave
-/// them, so a draw with no evidence in it is left exactly as it came.
+/// Three-character words that carry no subject: a query is not about "the", "how" or "one".
+const THREE_CHAR_STOPWORDS: [&str; 24] = [
+    "the", "and", "for", "you", "are", "not", "can", "all", "any", "but", "how", "why", "who",
+    "its", "our", "his", "her", "was", "has", "had", "one", "two", "via", "per",
+];
+
+/// The query's distinct terms, in the order they appear. [`terms`] keeps four characters and up
+/// because it feeds substring matching; a three-character technical token (`aws`, `gpu`, `sql`)
+/// is a real term too, so coverage reads those as well once a grammar word is ruled out.
+pub fn query_terms(query: &str) -> Vec<String> {
+    let mut out: Vec<String> = terms(query);
+    for word in words3(query) {
+        if word.chars().count() == 3
+            && !THREE_CHAR_STOPWORDS.contains(&word.as_str())
+            && !out.contains(&word)
+        {
+            out.push(word);
+        }
+    }
+    out
+}
+
+/// How much of the query a row carries, in two bands: a term in the title or the url is strong
+/// evidence that the page is about the query, a term only in the snippet is weak, and a term
+/// nowhere is neither. `distinct` is what the query asked for, so a band can be read as a
+/// fraction of the question.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Coverage {
+    pub strong: usize,
+    pub total: usize,
+    pub distinct: usize,
+}
+
+/// The coverage of a row: distinct query terms in the title or the url (strong), and distinct
+/// query terms anywhere at all (total).
+pub fn coverage(query: &str, row: &crate::row::Row) -> Coverage {
+    let words = query_terms(query);
+    if words.is_empty() {
+        return Coverage::default();
+    }
+    let title = row.title.to_lowercase();
+    let url = format!("{} {}", host_of(&row.url), path_of(&row.url));
+    let snippet = row.snippet.to_lowercase();
+    let mut strong = 0;
+    let mut total = 0;
+    for word in &words {
+        let in_strong = title.contains(word.as_str()) || url.contains(word.as_str());
+        if in_strong {
+            strong += 1;
+        }
+        if in_strong || snippet.contains(word.as_str()) {
+            total += 1;
+        }
+    }
+    Coverage {
+        strong,
+        total,
+        distinct: words.len(),
+    }
+}
+
+/// The exact-phrase bonus: two query terms written next to each other in the title is the
+/// strongest thing a lexical match can say, and the whole query as typed, in the title or in
+/// the snippet, is a little stronger still. Kept small on purpose: it breaks a tie, it does not
+/// decide a draw.
+fn phrase_bonus(query: &str, row: &crate::row::Row) -> i32 {
+    let words = query_terms(query);
+    if words.len() < 2 {
+        return 0;
+    }
+    let title = row.title.to_lowercase();
+    let mut bonus = 0;
+    for pair in words.windows(2) {
+        if title.contains(&format!("{} {}", pair[0], pair[1])) {
+            bonus += 2;
+        }
+    }
+    let phrase = query.trim().to_lowercase();
+    if phrase.chars().count() >= 3
+        && (title.contains(&phrase) || row.snippet.to_lowercase().contains(&phrase))
+    {
+        bonus += 2;
+    }
+    bonus
+}
+
+/// The bare-root penalty, on multi-term queries only: a front page whose title reads like a
+/// deep page (a separator, a long headline) is worse still, because the crawler had a page in
+/// hand and printed the site instead.
+fn bare_root_penalty(query: &str, row: &crate::row::Row) -> i32 {
+    if terms(query).len() < 2 || !is_bare_root(&row.url) {
+        return 0;
+    }
+    let mut penalty = 10;
+    if is_platform_host(&host_of(&row.url)) {
+        penalty += 4;
+    }
+    let title = row.title.trim();
+    if title.contains(" - ") || title.contains(" | ") || title.chars().count() >= 40 {
+        penalty += 4;
+    }
+    -penalty
+}
+
+fn script_penalty(query: &str, row: &crate::row::Row) -> i32 {
+    if script_mismatch(query, row) {
+        -14
+    } else {
+        0
+    }
+}
+
+/// Everything a row is worth: the documentation evidence (already damped on a comparison
+/// question), the exact-phrase bonus, and the two noise penalties. The coverage is not in here:
+/// it decides the band [`rank`] sorts in before this score is read.
+pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
+    rank_score(query, &row.url)
+        + phrase_bonus(query, row)
+        + bare_root_penalty(query, row)
+        + script_penalty(query, row)
+}
+
+/// How many top rows one host may hold before the other hosts in the draw get their turn.
+pub const DIVERSITY_PER_HOST: usize = 2;
+
+/// Rank a draw: coverage first, then the evidence, then diversity.
+///
+/// The coverage gate is the answer to a docs host burying a better page. Within one draw the
+/// rows carrying more distinct query terms come first, so on `django migrations squash` the
+/// front page of `docs.djangoproject.com/` (only `django`) and its `topics/install/` page can no
+/// longer outrank `topics/migrations/` (both `django` and `migrations`), however strong the host
+/// evidence is. The two bands say where a term was found: the title and the url are the strong
+/// one, a snippet alone the weak one.
+///
+/// Inside a band the damped evidence decides, exactly as [`rank_score`] says.
+///
+/// The second band is the all-or-majority bonus taken as an order instead of as a score: a row
+/// covering every term comes before one covering most of them, and one covering most before one
+/// covering a few. That is finer than the bonus alone, which is why it is a band and not a
+/// handful of points that a host rule could outbid.
+///
+/// The noise rules are tiers, not points. A bare root loses its place as soon as the draw
+/// carries one deep page, and a row written in another script loses its place as soon as the
+/// draw carries one that matches the query; both keep their sorted order at the back rather
+/// than being dropped. One host may hold [`DIVERSITY_PER_HOST`] rows in the primary tier; the
+/// rest follow after the other hosts' best rows, so a single host cannot swallow the top slots.
+///
+/// The sort is stable, so a draw with nothing to say about itself keeps the order the engine
+/// gave, and the three tiers are stable as well.
 pub fn rank(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
-    let mut scored: Vec<(i32, crate::row::Row)> = rows
+    let multi_term = terms(query).len() >= 2;
+    let has_deep = rows.iter().any(|r| !is_bare_root(&r.url));
+    let has_clean = rows.iter().any(|r| !script_mismatch(query, r));
+    let mut scored: Vec<(Coverage, i32, crate::row::Row)> = rows
         .into_iter()
-        .map(|r| (rank_score(query, &r.url), r))
+        .map(|r| {
+            let band = coverage(query, &r);
+            let score = row_score(query, &r);
+            (band, score, r)
+        })
         .collect();
-    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
-    scored.into_iter().map(|(_, r)| r).collect()
+    scored.sort_by(|a, b| {
+        b.0.strong
+            .cmp(&a.0.strong)
+            .then(b.0.total.cmp(&a.0.total))
+            .then(b.1.cmp(&a.1))
+    });
+    let mut primary: Vec<crate::row::Row> = Vec::new();
+    let mut overflow: Vec<crate::row::Row> = Vec::new();
+    let mut demoted: Vec<crate::row::Row> = Vec::new();
+    let mut per_host: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (_, _, row) in scored {
+        let bare = multi_term && has_deep && is_bare_root(&row.url);
+        let foreign = has_clean && script_mismatch(query, &row);
+        if bare || foreign {
+            demoted.push(row);
+            continue;
+        }
+        let host = host_of(&row.url);
+        let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+        let seen = per_host.entry(host).or_insert(0);
+        if *seen < DIVERSITY_PER_HOST {
+            *seen += 1;
+            primary.push(row);
+        } else {
+            overflow.push(row);
+        }
+    }
+    primary
+        .into_iter()
+        .chain(overflow)
+        .chain(demoted)
+        .collect()
+}
+
+/// The finishing pass every draw goes through: one row per page, one row per clone family, then
+/// the rank and the cut. The take is after the rank, so a documentation row that sat below the
+/// cut can still reach the output, and the cut is after the collapse, so three clones cannot
+/// take three slots.
+pub fn refine(query: &str, rows: Vec<crate::row::Row>, limit: usize) -> Vec<crate::row::Row> {
+    let rows = dedupe(rows);
+    let rows = collapse_clones(query, rows);
+    rank(query, rows).into_iter().take(limit).collect()
 }
 
 /// A scraped engine can serve an unrelated cached page. Refuse to pass that off as a hit.
@@ -548,6 +1163,10 @@ mod tests {
 
     #[test]
     fn rank_moves_the_documentation_page_above_the_blog_post() {
+        // Both documentation rows come first, and the coverage gate is what splits them: the
+        // serde.rs attributes page carries two of the query's three terms in its own url, so it
+        // outranks the reference host that carries one. The blog post, one term and no host
+        // evidence, stays behind both.
         let rows = vec![
             crate::row::Row::raw("A blog post about serde", "https://blog.example.org/serde", ""),
             crate::row::Row::raw("serde.rs", "https://serde.rs/attributes", ""),
@@ -559,8 +1178,8 @@ mod tests {
         assert_eq!(
             urls(&got),
             vec![
-                "https://docs.rs/serde/latest/serde",
                 "https://serde.rs/attributes",
+                "https://docs.rs/serde/latest/serde",
                 "https://example.net/reference/x",
                 "https://blog.example.org/serde",
                 "https://example.com/filler",
@@ -634,16 +1253,17 @@ mod tests {
 
     #[test]
     fn rank_lifts_the_comparison_above_the_vendor_page() {
+        // Deep urls on purpose: a bare root has a rule of its own now, below.
         let rows = vec![
             crate::row::Row::raw("Tutorial", "https://docs.example.org/tutorial/", ""),
-            crate::row::Row::raw("Django", "https://django.example.org/", ""),
+            crate::row::Row::raw("Django", "https://django.example.org/overview/", ""),
             crate::row::Row::raw("rails vs django", "https://blog.example.net/rails-vs-django", ""),
         ];
         assert_eq!(
             urls(&rank("rails vs django performance", rows)),
             vec![
                 "https://blog.example.net/rails-vs-django",
-                "https://django.example.org/",
+                "https://django.example.org/overview/",
                 "https://docs.example.org/tutorial/",
             ]
         );
@@ -701,5 +1321,272 @@ mod tests {
             vec!["https://a.example/1", "https://b.example/2", "https://c.example/3"]
         );
         assert_eq!(merged[1].title, "b");
+    }
+
+    #[test]
+    fn a_canonical_key_ignores_scheme_www_anchor_and_tracking() {
+        assert_eq!(
+            canonical_key("http://www.Example.COM/a/b/?utm_source=x&fbclid=1#frag"),
+            canonical_key("https://example.com/a/b")
+        );
+        assert_eq!(canonical_key("https://example.com/a?ref_src=twsrc"), "example.com/a");
+        assert_eq!(
+            canonical_key("https://example.com:443/a?utm_medium=m&utm_campaign=c"),
+            "example.com/a"
+        );
+        // a meaningful query is part of the page, so it stays part of the key
+        assert_ne!(
+            canonical_key("https://example.com/a?page=2"),
+            canonical_key("https://example.com/a")
+        );
+    }
+
+    #[test]
+    fn dedupe_keeps_the_cleaner_row_and_unions_the_provenance() {
+        let rows = vec![
+            crate::row::Row::raw("plain", "http://www.example.org/x/?utm_medium=m", "")
+                .with_engines(vec!["brave".into()]),
+            crate::row::Row::raw("clean", "https://example.org/x", "a snippet")
+                .with_engines(vec!["bing".into(), "brave".into()]),
+        ];
+        let got = dedupe(rows);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].url, "https://example.org/x");
+        assert_eq!(got[0].title, "clean");
+        assert_eq!(got[0].snippet, "a snippet");
+        assert_eq!(got[0].engines, vec!["brave", "bing"]);
+    }
+
+    #[test]
+    fn the_clone_of_a_docs_page_collapses_to_the_row_the_query_can_read() {
+        // the documented case: three spellings of one page
+        let rows = vec![
+            crate::row::Row::raw("Migrations (ko)", "https://docs.djangoproject.com/ko/6.1/topics/migrations/", "")
+                .with_engines(vec!["bing".into()]),
+            crate::row::Row::raw("Migrations (6.0)", "https://docs.djangoproject.com/en/6.0/topics/migrations/", "")
+                .with_engines(vec!["brave".into()]),
+            crate::row::Row::raw("Migrations", "https://docs.djangoproject.com/en/6.1/topics/migrations/", "squash"),
+        ];
+        let got = collapse_clones("django migrations squash", rows);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0].url,
+            "https://docs.djangoproject.com/en/6.1/topics/migrations/"
+        );
+        assert_eq!(got[0].engines, vec!["bing", "brave"]);
+    }
+
+    #[test]
+    fn a_clone_collapse_follows_the_query_script_and_the_newest_version() {
+        // A Korean query keeps /ko/, and a Latin query never gets it.
+        let clones = || {
+            vec![
+                crate::row::Row::raw("x", "https://docs.example.org/en/6.1/topics/x/", ""),
+                crate::row::Row::raw("x", "https://docs.example.org/ko/6.1/topics/x/", ""),
+            ]
+        };
+        assert_eq!(
+            collapse_clones("장고 마이그레이션", clones())[0].url,
+            "https://docs.example.org/ko/6.1/topics/x/"
+        );
+        assert_eq!(
+            collapse_clones("django migrations", clones())[0].url,
+            "https://docs.example.org/en/6.1/topics/x/"
+        );
+        // A leading version without a locale is the same family, and `latest` is newer than a
+        // number while an unversioned path is the current docs as well.
+        let versions = || {
+            vec![
+                crate::row::Row::raw("x", "https://docs.example.org/4.2/topics/x/", ""),
+                crate::row::Row::raw("x", "https://docs.example.org/latest/topics/x/", ""),
+            ]
+        };
+        assert_eq!(collapse_clones("django migrations", versions()).len(), 1);
+        assert_eq!(
+            collapse_clones("django migrations", versions())[0].url,
+            "https://docs.example.org/latest/topics/x/"
+        );
+        // a dated permalink is not a version family: two articles stay two rows
+        let dated = vec![
+            crate::row::Row::raw("a", "https://blog.example.org/2024/05/post", ""),
+            crate::row::Row::raw("b", "https://blog.example.org/2025/05/post", ""),
+        ];
+        assert_eq!(collapse_clones("django migrations", dated).len(), 2);
+        // a major version with no dot is a family too, and the newest one wins
+        let major = || {
+            vec![
+                crate::row::Row::raw("a", "https://docs.example.org/3/library/asyncio.html", ""),
+                crate::row::Row::raw("b", "https://docs.example.org/3.12/library/asyncio.html", ""),
+            ]
+        };
+        assert_eq!(collapse_clones("asyncio cancellation", major()).len(), 1);
+        assert_eq!(
+            collapse_clones("asyncio cancellation", major())[0].url,
+            "https://docs.example.org/3.12/library/asyncio.html"
+        );
+    }
+
+    #[test]
+    fn a_bare_root_loses_to_a_deep_page() {
+        let rows = vec![
+            crate::row::Row::raw("Velog", "https://velog.io/", "a blogging platform"),
+            crate::row::Row::raw("GitHub", "https://github.com/", "build software together"),
+            crate::row::Row::raw("django squash", "https://velog.io/@me/django-squash", "django migrations squash"),
+            crate::row::Row::raw("Migrations", "https://example.net/docs/migrations", "squash them"),
+        ];
+        assert_eq!(
+            urls(&rank("django migrations squash", rows)),
+            vec![
+                "https://velog.io/@me/django-squash",
+                "https://example.net/docs/migrations",
+                "https://velog.io/",
+                "https://github.com/",
+            ]
+        );
+        // with nothing deeper in the draw, a bare root is still a row: last resort, not a ban
+        let roots = vec![
+            crate::row::Row::raw("Velog", "https://velog.io/", ""),
+            crate::row::Row::raw("GitHub", "https://github.com/", ""),
+        ];
+        assert_eq!(rank("django migrations squash", roots).len(), 2);
+        // and a single-term query is left alone: `github` may well mean the front page
+        let root = crate::row::Row::raw("GitHub", "https://github.com/", "");
+        assert_eq!(bare_root_penalty("github", &root), 0);
+        assert!(bare_root_penalty("github repo", &root) < 0);
+    }
+
+    #[test]
+    fn a_latin_query_is_not_answered_in_another_script() {
+        let q = "django migrations squash";
+        let hangul = crate::row::Row::raw(
+            "장고 마이그레이션 정리",
+            "https://velog.io/@me/1",
+            "django migrations squash",
+        );
+        assert!(script_mismatch(q, &hangul));
+        assert!(script_mismatch(
+            q,
+            &crate::row::Row::raw("Django migrations", "https://docs.djangoproject.com/ko/6.1/topics/migrations/", "")
+        ));
+        assert!(script_mismatch(
+            q,
+            &crate::row::Row::raw("Django миграции", "https://example.ru/x", "")
+        ));
+        assert!(!script_mismatch(
+            q,
+            &crate::row::Row::raw("Migrations", "https://docs.djangoproject.com/en/6.1/topics/migrations/", "squash")
+        ));
+        // a Hangul query keeps Hangul, and a Japanese query keeps Han
+        assert!(!script_mismatch("장고 마이그레이션", &hangul));
+        assert!(!script_mismatch(
+            "django 移行",
+            &crate::row::Row::raw("Django 移行の記録", "https://example.org/ja/x", "")
+        ));
+        // Turkish is Latin: its own letters are not foreign
+        let turkish = crate::row::Row::raw(
+            "Django şğüöçı İstanbul",
+            "https://example.org/tr/rehber",
+            "şğüöçı rehberi",
+        );
+        assert!(!script_mismatch("django şğüöçı istanbul rehberi", &turkish));
+        assert!(!script_mismatch("django şğüöçı", &crate::row::Row::raw("Django kurulumu", "https://example.org/a", "")));
+    }
+
+    #[test]
+    fn a_mismatched_script_drops_behind_a_row_that_matches() {
+        let q = "django migrations squash";
+        let rows = vec![
+            crate::row::Row::raw("Django migrations 장고 마이그레이션", "https://velog.io/@me/1", "squash"),
+            crate::row::Row::raw("Django migrations", "https://docs.djangoproject.com/en/6.1/topics/migrations/", "squash"),
+        ];
+        assert_eq!(
+            urls(&rank(q, rows)),
+            vec![
+                "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+                "https://velog.io/@me/1",
+            ]
+        );
+    }
+
+    #[test]
+    fn five_rows_from_one_host_leave_room_for_the_other_hosts() {
+        let mut rows = Vec::new();
+        for i in 1..=5 {
+            rows.push(crate::row::Row::raw(
+                &format!("django migrations squash {}", i),
+                &format!("https://one.example/p{}", i),
+                "",
+            ));
+        }
+        rows.push(crate::row::Row::raw("Django migrations", "https://two.example/django", ""));
+        rows.push(crate::row::Row::raw("Squash with Django", "https://three.example/squash", "django"));
+        assert_eq!(
+            urls(&rank("django migrations squash", rows)),
+            vec![
+                "https://one.example/p1",
+                "https://one.example/p2",
+                "https://two.example/django",
+                "https://three.example/squash",
+                "https://one.example/p3",
+                "https://one.example/p4",
+                "https://one.example/p5",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_documentation_evidence_is_gated_by_coverage() {
+        let q = "django migrations squash";
+        let rows = vec![
+            crate::row::Row::raw("Django documentation", "https://docs.djangoproject.com/", "The Django docs."),
+            crate::row::Row::raw(
+                "How to install Django",
+                "https://docs.djangoproject.com/en/6.1/topics/install/",
+                "Install Django with pip.",
+            ),
+            crate::row::Row::raw(
+                "Migrations | Django documentation",
+                "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+                "Squash migrations with squashmigrations.",
+            ),
+        ];
+        let got = rank(q, rows.clone());
+        assert_eq!(
+            urls(&got),
+            vec![
+                "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+                "https://docs.djangoproject.com/en/6.1/topics/install/",
+                "https://docs.djangoproject.com/",
+            ]
+        );
+        // the same numbers, said as coverage: the install page covers one of three terms
+        let install = coverage(q, &rows[1]);
+        assert_eq!((install.strong, install.total, install.distinct), (1, 1, 3));
+        let migrations = coverage(q, &rows[2]);
+        assert_eq!((migrations.strong, migrations.total, migrations.distinct), (2, 3, 3));
+        // and the raw evidence of that install page is still the old score: the gate is the
+        // coverage band, not a quiet rewrite of the documented weights
+        assert_eq!(rank_score(q, &rows[1].url), 5);
+    }
+
+    #[test]
+    fn a_three_character_token_counts_for_coverage() {
+        let row = crate::row::Row::raw("AWS Lambda cold start", "https://example.org/x", "");
+        let c = coverage("aws lambda cold start", &row);
+        assert_eq!(c.distinct, 4);
+        assert_eq!(c.strong, 4);
+        // a grammar word of three letters is not a term
+        assert_eq!(query_terms("the one for you"), Vec::<String>::new());
+        assert_eq!(query_terms("aws gpu"), vec!["aws", "gpu"]);
+    }
+
+    #[test]
+    fn the_exact_phrase_bonus_is_small_and_only_on_a_phrase() {
+        let row = crate::row::Row::raw("How to squash django migrations", "https://example.org/x", "");
+        assert!(phrase_bonus("django migrations squash", &row) > 0);
+        let loose = crate::row::Row::raw("Squash, then migrations, then django", "https://example.org/y", "");
+        assert_eq!(phrase_bonus("django migrations squash", &loose), 0);
+        // it never outweighs the coverage band
+        assert!(phrase_bonus("django migrations squash", &row) <= 6);
     }
 }

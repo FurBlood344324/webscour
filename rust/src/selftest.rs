@@ -58,6 +58,13 @@ fn checks() -> Vec<Check> {
         ("searxng google unwrap", google_unwrap),
         ("drift filter", drift_filter),
         ("rank order", rank_order),
+        ("coverage gate", coverage_gate),
+        ("clone collapse", clone_collapse),
+        ("bare root", bare_root),
+        ("script mismatch", script_noise),
+        ("host diversity", host_diversity),
+        ("dedupe provenance", dedupe_provenance),
+        ("fallback merge", fallback_merge),
         ("hostless url", hostless_url),
         ("ddg lite", ddg_lite),
         ("ddg html", ddg_html),
@@ -138,12 +145,161 @@ fn rank_order() -> Result<(), String> {
     ];
     let got = util::rank("serde rename_all attribute", rows);
     let titles: Vec<&str> = got.iter().map(|r| r.title.as_str()).collect();
-    want(titles == vec!["docs", "serde.rs", "blog", "filler"], || {
+    // The serde.rs attributes page covers two query terms, the docs host one: the band decides.
+    want(titles == vec!["serde.rs", "docs", "blog", "filler"], || {
         format!("{:?}", titles)
     })?;
     // the documentation host, the path mark and the host name are three, one and two
     want(util::rank_score("serde rename_all attribute", "https://docs.serde.rs/api/x") == 6, || {
         "the three rank weights do not add up".into()
+    })
+}
+
+fn coverage_gate() -> Result<(), String> {
+    let q = "django migrations squash";
+    let rows = vec![
+        Row::raw("Django documentation", "https://docs.djangoproject.com/", "The Django docs."),
+        Row::raw(
+            "How to install Django",
+            "https://docs.djangoproject.com/en/6.1/topics/install/",
+            "Install Django with pip.",
+        ),
+        Row::raw(
+            "Migrations | Django documentation",
+            "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+            "Squash migrations with squashmigrations.",
+        ),
+    ];
+    let got = util::rank(q, rows.clone());
+    let first = got.first().map(|r| r.url.as_str()).unwrap_or("");
+    want(first.ends_with("/topics/migrations/"), || first.to_string())?;
+    let last = got.last().map(|r| r.url.as_str()).unwrap_or("");
+    want(last == "https://docs.djangoproject.com/", || last.to_string())?;
+    // the install page still carries the old evidence score: the gate is the band, not a
+    // rewrite of the documented weights
+    want(util::rank_score(q, &rows[1].url) == 5, || "the weights moved".into())?;
+    let band = util::coverage(q, &rows[1]);
+    want(band.strong == 1 && band.distinct == 3, || format!("{:?}", band))
+}
+
+fn clone_collapse() -> Result<(), String> {
+    let clones = || {
+        vec![
+            Row::raw("Migrations (ko)", "https://docs.djangoproject.com/ko/6.1/topics/migrations/", ""),
+            Row::raw("Migrations (6.0)", "https://docs.djangoproject.com/en/6.0/topics/migrations/", ""),
+            Row::raw("Migrations", "https://docs.djangoproject.com/en/6.1/topics/migrations/", "squash"),
+        ]
+    };
+    let got = util::collapse_clones("django migrations squash", clones());
+    want(got.len() == 1, || format!("{} clones survived", got.len()))?;
+    want(
+        got[0].url == "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+        || got[0].url.clone(),
+    )?;
+    // the finishing pass turns the three clones into one output row
+    let out = util::refine("django migrations squash", clones(), 8);
+    want(out.len() == 1, || format!("{} rows after the collapse", out.len()))
+}
+
+fn bare_root() -> Result<(), String> {
+    let rows = vec![
+        Row::raw("Velog", "https://velog.io/", "a blogging platform"),
+        Row::raw("GitHub", "https://github.com/", "build software together"),
+        Row::raw("django squash", "https://velog.io/@me/django-squash", "django migrations squash"),
+    ];
+    let got = util::rank("django migrations squash", rows);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    want(urls[0] == "https://velog.io/@me/django-squash", || format!("{:?}", urls))?;
+    want(util::is_bare_root("https://velog.io/"), || "a root was not a root".into())?;
+    want(!util::is_bare_root("https://velog.io/@me/x"), || "a deep url read as a root".into())
+}
+
+fn script_noise() -> Result<(), String> {
+    let q = "django migrations squash";
+    let hangul = Row::raw("장고 마이그레이션 정리", "https://velog.io/@me/1", "django migrations");
+    want(util::script_mismatch(q, &hangul), || "a Hangul row passed a Latin query".into())?;
+    want(
+        util::script_mismatch(q, &Row::raw("Django", "https://docs.djangoproject.com/ko/6.1/x/", "")),
+        || "a /ko/ clone passed a Latin query".into(),
+    )?;
+    want(
+        !util::script_mismatch(q, &Row::raw("Django migrations", "https://example.org/en/6.1/x/", "squash")),
+        || "a Latin row was flagged".into(),
+    )?;
+    let turkish = Row::raw("Django şğüöçı İstanbul", "https://example.org/tr/rehber", "şğüöçı rehberi");
+    want(
+        !util::script_mismatch("django şğüöçı istanbul rehberi", &turkish),
+        || "a Turkish diacritic was read as another script".into(),
+    )?;
+    want(!util::script_mismatch("장고 마이그레이션", &hangul), || {
+        "a Hangul query lost its own script".into()
+    })
+}
+
+fn host_diversity() -> Result<(), String> {
+    let mut rows = Vec::new();
+    for i in 1..=5 {
+        rows.push(Row::raw(
+            &format!("django migrations squash {}", i),
+            &format!("https://one.example/p{}", i),
+            "",
+        ));
+    }
+    rows.push(Row::raw("Django migrations", "https://two.example/django", ""));
+    rows.push(Row::raw("Squash with Django", "https://three.example/squash", "django"));
+    let got = util::rank("django migrations squash", rows);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    want(
+        urls == vec![
+            "https://one.example/p1",
+            "https://one.example/p2",
+            "https://two.example/django",
+            "https://three.example/squash",
+            "https://one.example/p3",
+            "https://one.example/p4",
+            "https://one.example/p5",
+        ],
+        || format!("{:?}", urls),
+    )
+}
+
+fn dedupe_provenance() -> Result<(), String> {
+    let rows = vec![
+        Row::raw("plain", "http://www.example.org/x/?utm_medium=m", "").with_engines(vec!["brave".into()]),
+        Row::raw("clean", "https://example.org/x", "a snippet").with_engines(vec!["bing".into()]),
+    ];
+    let got = util::dedupe(rows);
+    want(got.len() == 1, || format!("{} rows", got.len()))?;
+    want(got[0].url == "https://example.org/x", || got[0].url.clone())?;
+    want(got[0].snippet == "a snippet", || "the snippet was not kept".into())?;
+    want(got[0].engines == vec!["brave", "bing"], || format!("{:?}", got[0].engines))
+}
+
+fn fallback_merge() -> Result<(), String> {
+    // A thin searxng draw is merged, not swapped: the scraper row and the searxng row both land.
+    let searx = vec![
+        Row::raw("Migrations", "https://docs.djangoproject.com/en/6.1/topics/migrations/", "squash")
+            .with_engines(vec!["brave".into()]),
+        Row::raw("Velog", "https://velog.io/", ""),
+    ];
+    let scraper = vec![
+        Row::raw(
+            "Migrations again",
+            "https://docs.djangoproject.com/en/6.1/topics/migrations/#squash",
+            "squash them",
+        )
+        .with_engines(vec!["bing".into()]),
+        Row::raw("Stack Overflow", "https://stackoverflow.com/q/7", "django migrations squash"),
+    ];
+    let merged = backends::merge_draws(searx, scraper);
+    want(merged.len() == 3, || format!("{} rows after the merge", merged.len()))?;
+    want(merged[0].engines == vec!["brave", "bing"], || format!("{:?}", merged[0].engines))?;
+    let q = "django migrations squash";
+    want(backends::thin_answer(q, &merged[..1], 8, ""), || {
+        "one row was not thin".into()
+    })?;
+    want(!backends::thin_answer(q, &[], 8, "it"), || {
+        "a category fell back to the scrapers".into()
     })
 }
 

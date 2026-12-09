@@ -162,3 +162,168 @@ fn the_source_table_is_complete_and_the_help_matches_it() {
     }
     assert_eq!(sources::FRESH_SOURCES, ["googlenews", "bbc"]);
 }
+
+// ---------------------------------------------------------------- search quality
+
+#[test]
+fn one_page_written_two_ways_is_one_row_with_both_engines() {
+    let rows = vec![
+        Row::raw("plain", "http://www.example.org/x/?utm_medium=m&fbclid=1", "")
+            .with_engines(vec!["brave".into()]),
+        Row::raw("clean", "https://example.org/x#section", "a snippet")
+            .with_engines(vec!["bing".into(), "brave".into()]),
+    ];
+    assert_eq!(
+        util::canonical_key("http://Example.org/x?utm_source=s"),
+        util::canonical_key("https://example.org/x/")
+    );
+    let got = util::dedupe(rows);
+    assert_eq!(got.len(), 1, "one page, one row");
+    assert_eq!(got[0].url, "https://example.org/x", "https and no tracking tail win");
+    assert_eq!(got[0].snippet, "a snippet");
+    assert_eq!(got[0].engines, vec!["brave", "bing"], "provenance is unioned");
+}
+
+#[test]
+fn the_coverage_gate_puts_the_migrations_page_first() {
+    let q = "django migrations squash";
+    let rows = vec![
+        Row::raw("Django documentation", "https://docs.djangoproject.com/", "The Django docs."),
+        Row::raw(
+            "How to install Django",
+            "https://docs.djangoproject.com/en/6.1/topics/install/",
+            "Install Django with pip.",
+        ),
+        Row::raw(
+            "Migrations | Django documentation",
+            "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+            "Squash migrations with squashmigrations.",
+        ),
+    ];
+    let got = util::rank(q, rows);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+            "https://docs.djangoproject.com/en/6.1/topics/install/",
+            "https://docs.djangoproject.com/",
+        ]
+    );
+}
+
+#[test]
+fn the_clone_family_of_a_docs_page_is_one_row() {
+    let clones = || {
+        vec![
+            Row::raw("ko", "https://docs.djangoproject.com/ko/6.1/topics/migrations/", ""),
+            Row::raw("6.0", "https://docs.djangoproject.com/en/6.0/topics/migrations/", ""),
+            Row::raw("6.1", "https://docs.djangoproject.com/en/6.1/topics/migrations/", "squash"),
+        ]
+    };
+    let got = util::collapse_clones("django migrations squash", clones());
+    assert_eq!(got.len(), 1, "three clone urls, one page");
+    assert_eq!(
+        got[0].url,
+        "https://docs.djangoproject.com/en/6.1/topics/migrations/"
+    );
+    // and the finishing pass cannot spend three slots on it
+    assert_eq!(util::refine("django migrations squash", clones(), 8).len(), 1);
+}
+
+#[test]
+fn a_bare_root_and_a_hangul_page_lose_to_the_deep_english_row() {
+    let q = "django migrations squash";
+    let rows = vec![
+        Row::raw("GitHub", "https://github.com/", "build software together"),
+        Row::raw("장고 마이그레이션 장고", "https://velog.io/@me/1", "django migrations squash"),
+        Row::raw("Velog", "https://velog.io/", "a blogging platform"),
+        Row::raw(
+            "Migrations",
+            "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+            "squash them",
+        ),
+    ];
+    assert!(util::is_bare_root("https://github.com/"));
+    assert!(!util::is_bare_root("https://github.com/x/y"));
+    let got = util::rank(q, rows);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+            "https://velog.io/@me/1",
+            "https://github.com/",
+            "https://velog.io/",
+        ],
+        "the deep row leads, and the last two slots are the rows that were demoted"
+    );
+    // a Turkish query is a Latin query: its own letters are not a mismatch
+    let turkish = Row::raw("Django şğüöçı rehberi", "https://example.org/tr/rehber", "İstanbul");
+    assert!(!util::script_mismatch("django şğüöçı istanbul rehberi", &turkish));
+}
+
+#[test]
+fn five_rows_from_one_host_leave_room_for_the_other_hosts() {
+    let mut rows = Vec::new();
+    for i in 1..=5 {
+        rows.push(Row::raw(
+            &format!("django migrations squash {}", i),
+            &format!("https://one.example/p{}", i),
+            "",
+        ));
+    }
+    rows.push(Row::raw("Django migrations", "https://two.example/django", ""));
+    rows.push(Row::raw("Squash with Django", "https://three.example/squash", "django"));
+    let got = util::rank("django migrations squash", rows);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://one.example/p1",
+            "https://one.example/p2",
+            "https://two.example/django",
+            "https://three.example/squash",
+            "https://one.example/p3",
+            "https://one.example/p4",
+            "https://one.example/p5",
+        ]
+    );
+}
+
+#[test]
+fn a_thin_searxng_answer_merges_the_scraper_draw() {
+    let q = "django migrations squash";
+    // two rows is thin, and one bare root plus one Hangul page is not coverage either
+    assert!(backends::thin_answer(q, &[], 8, ""));
+    assert!(backends::thin_answer(q, &[Row::raw("Velog", "https://velog.io/", "")], 8, ""));
+    let clean: Vec<Row> = (0..3)
+        .map(|i| {
+            Row::raw(
+                "Django migrations",
+                &format!("https://docs.example.org/en/6.1/topics/migrations/{}", i),
+                "squash",
+            )
+        })
+        .collect();
+    assert!(!backends::thin_answer(q, &clean, 8, ""));
+    assert!(!backends::thin_answer(q, &[], 8, "it"), "a category never falls back");
+
+    let searx = vec![
+        Row::raw("Migrations", "https://docs.example.org/en/6.1/topics/migrations/", "squash")
+            .with_engines(vec!["brave".into()]),
+        Row::raw("Velog", "https://velog.io/", ""),
+    ];
+    let scraper = vec![
+        Row::raw(
+            "Migrations again",
+            "https://docs.example.org/en/6.1/topics/migrations/#squash",
+            "squash them",
+        )
+        .with_engines(vec!["bing".into()]),
+        Row::raw("Stack Overflow", "https://stackoverflow.com/q/7", "django migrations squash"),
+    ];
+    let merged = backends::merge_draws(searx, scraper);
+    assert_eq!(merged.len(), 3, "both draws survive the merge");
+    assert_eq!(merged[0].engines, vec!["brave", "bing"]);
+}
