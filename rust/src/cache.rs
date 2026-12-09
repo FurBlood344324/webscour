@@ -14,7 +14,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde_json::{Map, Value};
 
@@ -191,11 +194,13 @@ pub fn put_at(dir: &Path, key: &Key, entry: &Entry, now: u64) {
     let target = path(dir, key);
     // The suffix makes two writers of the same question use different temporary files, so the
     // rename that wins is a whole entry rather than two interleaved writes of one.
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(
-        ".{}.{}.{}.tmp",
+        ".{}.{}.{}.{}.tmp",
         hash(key),
         std::process::id(),
-        now
+        now,
+        seq
     ));
     if fs::write(&tmp, body.as_bytes()).is_err() {
         let _ = fs::remove_file(&tmp);

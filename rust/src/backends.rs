@@ -222,19 +222,25 @@ pub fn relax_query(query: &str) -> Option<String> {
     }
     let mut changed = false;
     let mut words: Vec<String> = Vec::new();
-    for token in query.split_whitespace() {
+    let cleaned: String = query
+        .chars()
+        .map(|ch| {
+            if noisy(ch) {
+                changed = true;
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    for token in cleaned.split_whitespace() {
         let unflag = token.trim_start_matches('-');
         if unflag.len() != token.len() {
             changed = true;
         }
-        let cleaned: String = unflag
-            .chars()
-            .map(|ch| if noisy(ch) { ' ' } else { ch })
-            .collect();
-        if cleaned != unflag {
-            changed = true;
+        if !unflag.is_empty() {
+            words.push(unflag.to_string());
         }
-        words.extend(cleaned.split_whitespace().map(str::to_string));
     }
     if !changed {
         return None;
@@ -245,6 +251,31 @@ pub fn relax_query(query: &str) -> Option<String> {
     } else {
         Some(relaxed)
     }
+}
+
+/// Filter, rank and validate a completed SearXNG pool against `eval_query`.
+///
+/// When draw 2 ran with a relaxed query, `eval_query` is that relaxed string so valid rows
+/// matching the unflagged words (for example `files-with-matches` for `--files-with-matches`)
+/// are not discarded by the raw flag spelling.
+fn finish_searx_draw(
+    eval_query: &str,
+    got: Vec<Row>,
+    limit: usize,
+    dead_count: usize,
+) -> Result<Vec<Row>, FetchError> {
+    let pool = util::pick_on_topic(eval_query, got);
+    let got = util::refine(eval_query, pool, limit);
+    if got.is_empty() {
+        return Err(FetchError::new(format!(
+            "no results ({} engines down)",
+            dead_count
+        )));
+    }
+    if !util::related(eval_query, &got) {
+        return Err(FetchError::new("results unrelated to the query"));
+    }
+    Ok(got)
 }
 
 /// The SearXNG query for `--source web`.
@@ -260,6 +291,7 @@ pub fn searx_web(query: &str, limit: usize, category: &str, verbose: bool) -> Re
     // An engine that timed out at that instant does not mean the web is empty, and it does not
     // mean the answer is unrelated either. One retry only: a loop here is the scraper behaviour
     // this tool exists to avoid.
+    let mut relaxed_used: Option<String> = None;
     let first_pick = util::prefer_on_topic(query, got.clone(), limit);
     if got.len() < SEARX_RETRY_BELOW || !util::related(query, &first_pick) {
         // Both draws are kept. A second draw is another look at the same question, not a
@@ -267,20 +299,15 @@ pub fn searx_web(query: &str, limit: usize, category: &str, verbose: bool) -> Re
         // merge is deduped and ranked, so the retry can no longer lose a row. The second look
         // asks the relaxed query when there is one: repeating a flag-negated query is the one
         // retry guaranteed to return the same nothing.
-        let second = relax_query(query).unwrap_or_else(|| query.to_string());
-        let (again, dead2) = searx_ask(&searx_params(&second, category), verbose)?;
+        let relaxed = relax_query(query);
+        let second = relaxed.as_deref().unwrap_or(query);
+        let (again, dead2) = searx_ask(&searx_params(second, category), verbose)?;
         got = merge_draws(got, again);
         union_dead(&mut dead, dead2);
+        relaxed_used = relaxed;
     }
-    let pool = util::pick_on_topic(query, got);
-    let got = util::refine(query, pool, limit);
-    if got.is_empty() {
-        return Err(FetchError::new(format!("no results ({} engines down)", dead.len())));
-    }
-    if !util::related(query, &got) {
-        return Err(FetchError::new("results unrelated to the query"));
-    }
-    Ok(got)
+    let eval = relaxed_used.as_deref().unwrap_or(query);
+    finish_searx_draw(eval, got, limit, dead.len())
 }
 
 /// Two draws of the same question as one list: the first draw keeps its order and its rows, the
@@ -543,10 +570,11 @@ fn fallback_draw(
         return scrape(name, query, limit, verbose);
     }
     util::pace(verbose);
+    let fetch_limit = limit.max(10);
     let rows = if name == "mwmbl" {
-        sources::mwmbl(query, limit)?
+        sources::mwmbl(query, fetch_limit)?
     } else {
-        sources::purili(query, limit)?
+        sources::purili(query, fetch_limit)?
     };
     accept_draw(query, sources::tag_source(rows, name))
 }
@@ -673,7 +701,7 @@ pub fn web_search<W: FnMut(&str)>(
         cache::get(&cache_dir, &key, limit)
     };
     if let Some(hit) = cached {
-        return (hit.rows, hit.note);
+        return (hit.rows, None);
     }
     let (results, note) = if broad {
         broad_search(query, limit, verbose, warn)
@@ -681,12 +709,14 @@ pub fn web_search<W: FnMut(&str)>(
         (plain_web(query, limit, category, verbose, warn), None)
     };
     // An empty answer is not cached: a closed door is worth retrying, and caching it would make
-    // the tool report a dead web for twenty minutes after one bad minute.
+    // the tool report a dead web for twenty minutes after one bad minute. The live GitHub
+    // rate-limit footer is never stored either: a cache hit spends no quota, and GitHub's search
+    // window resets every 60 seconds, so a cached remaining count would be stale.
     if !results.is_empty() && !cache::off(no_cache) {
         cache::put(
             &cache_dir,
             &key,
-            &cache::Entry::new(limit, results.clone(), note.clone()),
+            &cache::Entry::new(limit, results.clone(), None),
         );
     }
     (results, note)
@@ -830,8 +860,29 @@ mod tests {
         assert_eq!(relax_query("django  migrations"), None);
         // a query of nothing but flags keeps its words, without the hyphens
         assert_eq!(relax_query("-euo --flag").as_deref(), Some("euo flag"));
+        // operator punctuation becomes a break before leading hyphens are stripped
+        assert_eq!(relax_query("\"-euo\"").as_deref(), Some("euo"));
+        assert_eq!(relax_query("(-euo)").as_deref(), Some("euo"));
         // and one with no words at all is not a query
         assert_eq!(relax_query("- --"), None);
+    }
+
+    #[test]
+    fn a_relaxed_draw_is_validated_against_the_relaxed_terms() {
+        let query = "rg --files-with-matches";
+        let relaxed = relax_query(query).expect("long flag relaxes");
+        let rows = vec![Row::raw(
+            "ripgrep files-with-matches option",
+            "https://docs.example/ripgrep/files-with-matches",
+            "print only the paths with at least one match",
+        )];
+        // Under the raw query (`--files-with-matches`), a page spelling `files-with-matches`
+        // without leading hyphens fails `related` and would be discarded.
+        assert!(finish_searx_draw(query, rows.clone(), 5, 0).is_err());
+        // Under the relaxed query (`rg files-with-matches`), the same valid row survives.
+        let kept = finish_searx_draw(&relaxed, rows, 5, 0).expect("relaxed row passes");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].url, "https://docs.example/ripgrep/files-with-matches");
     }
 
     #[test]
