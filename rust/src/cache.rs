@@ -27,14 +27,17 @@ use crate::row::Row;
 /// who asks again after lunch sees today's web.
 pub const TTL_SECONDS: u64 = 1200;
 
-/// What a cached answer belongs to. Equality of these four fields is equality of the question:
-/// the query text, the category that changes which engines answer, the broad flag that changes
-/// which sources are asked, and the route that produced the rows.
+/// What a cached answer belongs to. Equality of these five fields is equality of the question:
+/// the query text, the category that changes which engines answer, the broad flag that adds
+/// sources, the deep flag that asks the same question from several angles, and the route that
+/// produced the rows. A normal answer and a `--deep` answer are different answers to the same
+/// words, so they can never share a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key<'a> {
     pub source: &'a str,
     pub category: &'a str,
     pub broad: bool,
+    pub deep: bool,
     pub query: &'a str,
 }
 
@@ -74,7 +77,7 @@ fn fnv1a(state: u64, bytes: &[u8]) -> u64 {
 
 /// The file name for a question: 16 hex digits, and nothing else.
 ///
-/// FNV-1a over the four fields, each followed by a separator that is not a printable character,
+/// FNV-1a over the five fields, each followed by a separator that is not a printable character,
 /// so `("ab", "c")` and `("a", "bc")` cannot land on the same digest by construction.
 pub fn hash(key: &Key) -> String {
     let mut state = FNV_OFFSET;
@@ -82,6 +85,7 @@ pub fn hash(key: &Key) -> String {
         key.source,
         key.category,
         if key.broad { "1" } else { "0" },
+        if key.deep { "1" } else { "0" },
         key.query,
     ] {
         state = fnv1a(state, field.as_bytes());
@@ -317,6 +321,7 @@ mod tests {
             source: "web",
             category: "",
             broad: false,
+            deep: false,
             query,
         }
     }
@@ -382,6 +387,20 @@ mod tests {
     }
 
     #[test]
+    fn a_deep_answer_never_answers_the_plain_question() {
+        let dir = scratch("deep");
+        let plain = key("sqlite vs duckdb analytics");
+        let deep = Key { deep: true, ..plain };
+        put(&dir, &deep, &Entry::new(8, rows(), None));
+        assert!(
+            get(&dir, &plain, 8).is_none(),
+            "a multi-angle entry answered the plain question"
+        );
+        assert!(get(&dir, &deep, 8).is_some(), "the deep entry was missed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_corrupt_file_is_a_miss_and_is_cleared() {
         let dir = scratch("corrupt");
         let k = key("set -euo pipefail");
@@ -425,6 +444,12 @@ mod tests {
             ..k
         };
         assert_ne!(hash(&k), hash(&other_source));
+        // a deep answer is a different answer to the same words, so it is a different file
+        let deep = Key { deep: true, ..k };
+        assert_ne!(hash(&k), hash(&deep));
+        let broad_deep = Key { broad: true, deep: true, ..k };
+        assert_ne!(hash(&broad), hash(&broad_deep));
+        assert_eq!(hash(&deep), hash(&Key { deep: true, ..k }));
         let _ = fs::remove_dir_all(&dir);
     }
 

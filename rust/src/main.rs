@@ -21,26 +21,27 @@ type GhSearch = fn(&str, usize) -> Result<(Vec<Row>, Option<String>), FetchError
 const MAIN_DOC: &str = "wsc - keyless search from the command line, with small output. Linux.
 
     wsc search \"<query>\" [--source SRC] [--limit N] [--category C] [--fresh [--since D]]
-                        [--broad] [--no-cache] [--json]
+                        [--broad] [--deep] [--no-cache] [--json]
     wsc --self-test
     wsc --version
 
 `--source` is one of web, github, so, hn, arxiv, research, code, discourse:<base>,
 rss:<feed-url>, or a keyless API source:
 wikipedia, openalex, crossref, arxiv-api, europepmc, pubmed, pypi, npm, crates, devto, wayback,
-mdn, archwiki, hf, googlenews, bbc. `research` fuses arXiv, OpenAlex, Crossref and GitHub
-repositories in parallel; `code` fuses GitHub repositories, Stack Overflow and Hacker News in
-parallel. `--fresh` restricts to the freshness rows (Google News, BBC, SearXNG news) and sorts
+mdn, archwiki, man, rfc, hf, googlenews, bbc. `research` fuses arXiv, OpenAlex, Crossref and
+GitHub repositories in parallel; `code` fuses GitHub repositories, Stack Overflow and Hacker News
+in parallel. `--fresh` restricts to the freshness rows (Google News, BBC, SearXNG news) and sorts
 by publication date.
 
 `--source web` asks a LOCAL SearXNG (127.0.0.1:8888, WEBSEARCH_SEARXNG overrides) first and
 falls back to Mwmbl, Purili, DuckDuckGo lite, DuckDuckGo html and Bing, in that order. At most
 one live web query runs per second, across processes. When the query names a subject, one
-specialist source (arXiv, MDN or the Arch wiki) is asked beside it in parallel, which costs no
-latency. `--broad` (with `--source web` only) asks GitHub repositories, Hacker News or that
-specialist source as well. An answer is cached for 20 minutes under $XDG_CACHE_HOME/web/cache;
-`--no-cache` or WSC_NO_CACHE=1 skips the cache. Output is the answer: stderr carries failures
-only.";
+specialist source (arXiv, MDN, the Arch wiki or the IETF Datatracker) is asked beside it in
+parallel, which costs no latency. `--broad` (with `--source web` only) asks GitHub repositories,
+Hacker News or that specialist source as well, and `--deep` (same route) asks the question from
+two or three angles and fuses the draws by reciprocal rank. An answer is cached for 20 minutes
+under $XDG_CACHE_HOME/web/cache; `--no-cache` or WSC_NO_CACHE=1 skips the cache. Output is the
+answer: stderr carries failures only.";
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -93,6 +94,7 @@ struct SearchArgs {
     json: bool,
     verbose: bool,
     broad: bool,
+    deep: bool,
     no_cache: bool,
 }
 
@@ -120,6 +122,7 @@ fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
         json: false,
         verbose: false,
         broad: false,
+        deep: false,
         no_cache: false,
     };
     let mut i = 0;
@@ -146,6 +149,7 @@ fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
             "--since" => a.since = take("--since")?,
             "--fresh" => a.fresh = true,
             "--broad" => a.broad = true,
+            "--deep" => a.deep = true,
             "--no-cache" => a.no_cache = true,
             "--json" => a.json = true,
             "-v" | "--verbose" => a.verbose = true,
@@ -224,6 +228,29 @@ fn cmd_search(argv: &[String]) -> i32 {
         return 2;
     }
 
+    // `--deep` is a second look at a plain web question, not a widener of every route: it asks
+    // the same words from several angles, so a category, a freshness set or the broad bundle
+    // would each be a different question. Decided from argv, before the cache and before any
+    // request, like the other combinations.
+    if a.deep {
+        if a.source != "web" {
+            eprintln!("search: --deep only applies to --source web");
+            return 2;
+        }
+        if a.fresh {
+            eprintln!("search: --deep and --fresh ask different questions; drop one");
+            return 2;
+        }
+        if !a.category.is_empty() {
+            eprintln!("search: --deep and --category cannot be combined");
+            return 2;
+        }
+        if a.broad {
+            eprintln!("search: --deep and --broad cannot be combined");
+            return 2;
+        }
+    }
+
     // A category is a SearXNG parameter and nothing else, so any other source is a usage error
     // rather than a flag that is quietly ignored.
     if a.source != "web" && !a.category.is_empty() {
@@ -239,6 +266,7 @@ fn cmd_search(argv: &[String]) -> i32 {
         source: &a.source,
         category: &a.category,
         broad: a.broad,
+        deep: a.deep,
         query: &a.query,
     };
     let cacheable = !a.fresh && sources::fetcher(&a.source).is_some() && !cache::off(a.no_cache);
@@ -274,11 +302,15 @@ fn cmd_search(argv: &[String]) -> i32 {
             // A category is a SearXNG parameter and nothing else, so a categorised query has no
             // fallback: DDG lite cannot be asked for `it` or `news`, and pretending otherwise
             // answers a different question than the one asked.
+            let route = backends::Route {
+                category: &a.category,
+                broad: a.broad,
+                deep: a.deep,
+            };
             let (rows, footer) = backends::web_search(
                 &a.query,
                 a.limit,
-                &a.category,
-                a.broad,
+                route,
                 a.no_cache,
                 a.verbose,
                 &mut |line| eprintln!("{}", line),
@@ -499,6 +531,25 @@ mod tests {
             &["search", "x", "--source", "hn", "--broad"],
             &["search", "x", "--broad", "--fresh"],
             &["search", "x", "--broad", "--category", "it"],
+        ];
+        for list in cases {
+            assert_eq!(run(&args(list)), 2, "{:?} was accepted", list);
+        }
+    }
+
+    #[test]
+    fn deep_parses_and_is_refused_outside_the_plain_web_route() {
+        let a = parse_search(&args(&["sqlite vs duckdb analytics", "--deep"])).unwrap();
+        assert!(a.deep);
+        assert_eq!(a.source, "web", "--deep changed the source");
+        assert!(!a.broad);
+        // Every refusal is decided from argv, before a cache read and before any request.
+        let cases: [&[&str]; 5] = [
+            &["search", "x", "--source", "hn", "--deep"],
+            &["search", "x", "--source", "research", "--deep"],
+            &["search", "x", "--deep", "--fresh"],
+            &["search", "x", "--deep", "--category", "it"],
+            &["search", "x", "--deep", "--broad"],
         ];
         for list in cases {
             assert_eq!(run(&args(list)), 2, "{:?} was accepted", list);

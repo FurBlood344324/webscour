@@ -7,6 +7,7 @@
 //! also spends a GitHub search, in parallel. A circuit that silently skipped a backend would
 //! report an empty web instead of a closed door, so each failure is one line on stderr.
 
+use std::collections::HashMap;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
@@ -438,8 +439,10 @@ pub fn thin_answer(query: &str, rows: &[Row], limit: usize, category: &str) -> b
 pub const WEB_FALLBACKS: [&str; 5] = ["mwmbl", "purili", "ddg-lite", "ddg-html", "bing"];
 
 /// The narrow intent table: one whole word of the query is enough to ask a specialist source.
-/// First match wins, so an added source never costs more than one request.
-const INTENT: [(&str, &[&str]); 3] = [
+/// First match wins, so an added source never costs more than one request. The RFC row is last:
+/// a question that already names a paper, a CSS property or an Arch Wiki page is answered by
+/// that source, and only a question whose subject really is a wire protocol lands here.
+const INTENT: [(&str, &[&str]); 4] = [
     ("arxiv", &["paper", "arxiv"]),
     (
         "mdn",
@@ -460,6 +463,7 @@ const INTENT: [(&str, &[&str]); 3] = [
             "proxyjump",
         ],
     ),
+    ("rfc", &["rfc", "ietf", "quic", "bgp", "tls", "http2", "http3", "tcp"]),
 ];
 
 /// A query's whole words, lowercased: `scss` is not `css` and `domain` is not `dom`.
@@ -499,6 +503,17 @@ pub fn augment_sources(query: &str, broad: bool) -> Vec<&'static str> {
     }
 }
 
+/// The query a named source is asked. arXiv is the one source whose search matches every token
+/// against a paper, so a sentence is asked with its meta words removed: "lora low-rank adaptation
+/// original paper" would otherwise hunt for "original" in an abstract.
+fn source_query(name: &str, query: &str) -> String {
+    if name == "arxiv" {
+        sources::clean_arxiv_query(query)
+    } else {
+        query.to_string()
+    }
+}
+
 /// One named source as a draw: rows plus the one footer that source really carries. GitHub is
 /// the only one with a footer, and it is worded here so both routes say it the same way.
 type Draw = Result<(Vec<Row>, Option<String>), FetchError>;
@@ -534,9 +549,10 @@ fn searx_with<W: FnMut(&str)>(
     verbose: bool,
     warn: &mut W,
 ) -> Vec<Row> {
+    let ask_query = source_query(name, query);
     let rows = std::thread::scope(|scope| {
         let h_searx = scope.spawn(|| searx_web(query, limit, category, verbose));
-        let h_extra = scope.spawn(|| named_draw(name, query, limit));
+        let h_extra = scope.spawn(|| named_draw(name, &ask_query, limit));
         let mut rows = match h_searx.join() {
             Ok(Ok(rows)) => rows,
             Ok(Err(e)) => {
@@ -579,6 +595,16 @@ fn fallback_draw(
     accept_draw(query, sources::tag_source(rows, name))
 }
 
+/// The question the fallbacks are asked: the relaxed spelling when the query has one.
+///
+/// They run only when the first draws were thin, and a flag-heavy query is exactly the case
+/// where the raw spelling guarantees thin: an engine reads `--files-with-matches` as a negation
+/// plus a word it never saw. Asking the relaxed spelling and validating against it is what keeps
+/// the pages that spell the option without its hyphens.
+fn fallback_query(query: &str) -> String {
+    relax_query(query).unwrap_or_else(|| query.to_string())
+}
+
 /// `--source web` without `--broad`: SearXNG, one intent source beside it when the query names a
 /// subject that source answers, then the keyless fallbacks while the answer is still thin.
 fn plain_web<W: FnMut(&str)>(
@@ -606,14 +632,18 @@ fn plain_web<W: FnMut(&str)>(
         },
     };
     if thin_answer(query, &results, limit, category) {
+        // The fallbacks are asked the relaxed question, and validated against it, for the same
+        // reason the SearXNG retry is. Under the raw query they would find nothing and then
+        // throw the nothing away as unrelated.
+        let probe = fallback_query(query);
         for name in WEB_FALLBACKS {
-            match fallback_draw(name, query, limit, verbose) {
+            match fallback_draw(name, &probe, limit, verbose) {
                 Ok(rows) if !rows.is_empty() => {
                     // A thin SearXNG answer is a look at the question, not a deficit the fallback
                     // has to beat: both draws are kept and the finishing pass decides, so a row
                     // only one of them found is not lost.
-                    results = util::refine(query, merge_draws(results, rows), limit);
-                    if !thin_answer(query, &results, limit, category) {
+                    results = util::refine(&probe, merge_draws(results, rows), limit);
+                    if !thin_answer(&probe, &results, limit, category) {
                         break;
                     }
                 }
@@ -641,10 +671,11 @@ fn broad_search<W: FnMut(&str)>(
     let depth = limit.clamp(5, 10);
     let extras = augment_sources(query, true);
     let extra = extras.get(1).copied().unwrap_or("hn");
+    let extra_query = source_query(extra, query);
     let (rows, note) = std::thread::scope(|scope| {
         let h_searx = scope.spawn(|| searx_web(query, depth, "", verbose));
         let h_github = scope.spawn(|| named_draw("github", query, depth));
-        let h_extra = scope.spawn(|| named_draw(extra, query, depth));
+        let h_extra = scope.spawn(|| named_draw(extra, &extra_query, depth));
         let mut rows = match h_searx.join() {
             Ok(Ok(rows)) => rows,
             Ok(Err(e)) => {
@@ -677,21 +708,218 @@ fn broad_search<W: FnMut(&str)>(
     (util::refine(query, rows, limit), note)
 }
 
-/// The whole web chain: the cache, then SearXNG (or the broad bundle), then the fallbacks while
-/// the answer is thin. `warn` is where each lost backend is reported.
+/// The two subjects of `X vs Y`: up to three words on each side of the marker, so a long tail
+/// (`sqlite vs duckdb analytics benchmark 2026`) does not turn the second angle into a paragraph.
+/// `None` when the query has no marker or one side is empty: a comparison angle invented from
+/// nothing is a different question, not another look at this one.
+fn vs_subjects(query: &str) -> Option<(String, String)> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let marker = words.iter().position(|w| {
+        let bare = w
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+            .to_ascii_lowercase();
+        bare == "vs" || bare == "versus"
+    })?;
+    let left: Vec<&str> = words[..marker].iter().rev().take(3).rev().copied().collect();
+    let right: Vec<&str> = words[marker + 1..].iter().take(3).copied().collect();
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    Some((left.join(" "), right.join(" ")))
+}
+
+/// The angles one `--deep` question is asked from, always the question itself first.
+///
+/// Decomposition adds a look, never a replacement: the first angle is the words as written, so
+/// the answer a caller would have got without `--deep` is always among the draws that are fused.
+/// The other angles are the shapes a question really takes - two subjects being compared, an
+/// incantation whose flags are search syntax, a long sentence whose words dilute each other, or a
+/// short term that wants the page documenting it. Pure and deterministic, so the same question
+/// asks the same three things every time, and the cache file for it means the same answer.
+pub fn decompose_query(query: &str) -> Vec<String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut angles = vec![query.to_string()];
+    if let Some((left, right)) = vs_subjects(query) {
+        angles.push(format!("{} {} comparison benchmark", left, right));
+        angles.push(format!("{} {} tradeoff", left, right));
+    } else if let Some(relaxed) = relax_query(query) {
+        angles.push(relaxed.clone());
+        angles.push(format!("{} documentation manual", relaxed));
+    } else {
+        if query.split_whitespace().count() >= 5 {
+            // The longest terms are the ones that carry the subject: grammar words and the
+            // short glue around them are what a long question has too many of. They are joined
+            // in the order the question wrote them, so the angle still reads as a phrase.
+            let mut longest = util::query_terms(query);
+            longest.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
+            longest.truncate(4);
+            let keep: Vec<String> = util::query_terms(query)
+                .into_iter()
+                .filter(|t| longest.contains(t))
+                .collect();
+            if keep.len() >= 2 {
+                angles.push(keep.join(" "));
+            }
+        }
+        if angles.len() < 2 {
+            angles.push(format!("{} documentation reference", query));
+        }
+    }
+    dedupe_angles(angles)
+}
+
+/// Drop a repeated angle, compare case-insensitively, and keep at most three: two draws that ask
+/// the same words are one draw in the fusion, and a fourth angle is another request for nothing.
+fn dedupe_angles(angles: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for angle in angles {
+        let angle = angle.split_whitespace().collect::<Vec<_>>().join(" ");
+        if angle.is_empty() {
+            continue;
+        }
+        let lower = angle.to_lowercase();
+        if out.iter().any(|kept| kept.to_lowercase() == lower) {
+            continue;
+        }
+        out.push(angle);
+        if out.len() == 3 {
+            break;
+        }
+    }
+    out
+}
+
+/// The canonical reciprocal-rank constant. A large k makes the fusion about agreement between
+/// angles rather than about one angle's own order, which is the point of asking several.
+pub const RRF_K: f64 = 60.0;
+
+/// The scale that turns an RRF sum into the band [`util::rank_with`] adds to the hybrid score.
+///
+/// With k = 60 the raw sum spans a few hundredths (a first place in one angle is 1/61, a page
+/// three angles found is about 3/61), so on its own it would be a tiebreak and the fusion would
+/// be the original ranking plus extra rows. Scaled by this, agreement between angles is the
+/// primary band, a row only one angle found still keeps its own rank inside the draw, and
+/// [`util::row_score`] separates the rows of one band.
+pub const RRF_BAND: f64 = 1000.0;
+
+/// Reciprocal Rank Fusion over the draws of several angles of one question.
+///
+/// One row per page ([`util::canonical_key`]), provenance is the union of every angle that found
+/// it, and the score is `sum(1 / (k + rank + 1))` over the angles, which is what RRF is: a page
+/// two angles agree on beats a page one angle liked, without either angle's own score being
+/// comparable to the other's. The fused set then goes through the same finishing rules the plain
+/// route uses - collapse the locale and version clones, then [`util::rank_with`], so a platform
+/// bare root and a row in another script are demoted and no host holds more than
+/// [`util::DIVERSITY_PER_HOST`] of the primary slots.
+pub fn rrf_merge(query: &str, angle_draws: Vec<Vec<Row>>, limit: usize) -> Vec<Row> {
+    let mut scores: HashMap<String, f64> = HashMap::new();
+    let mut merged: Vec<Row> = Vec::new();
+    for draw in &angle_draws {
+        for (rank, row) in draw.iter().enumerate() {
+            if row.url.is_empty() {
+                continue;
+            }
+            let key = util::canonical_key(&row.url);
+            if key.is_empty() {
+                continue;
+            }
+            *scores.entry(key).or_insert(0.0) += 1.0 / (RRF_K + (rank as f64 + 1.0));
+            merged.push(row.clone());
+        }
+    }
+    if merged.is_empty() {
+        return Vec::new();
+    }
+    // One row per page is the dedupe rule the plain route already uses, so the fused answer
+    // cannot disagree with it: the cleaner spelling wins, the tracking tail goes, and every
+    // angle that found the page stays in `engines`.
+    let rows = util::dedupe(merged);
+    let band: HashMap<String, i32> = scores
+        .iter()
+        .map(|(key, score)| (key.clone(), (score * RRF_BAND).round() as i32))
+        .collect();
+    let rows = util::collapse_clones(query, rows);
+    let rows = util::rank_with(query, rows, |row| {
+        band.get(&util::canonical_key(&row.url))
+            .copied()
+            .unwrap_or(0)
+    });
+    rows.into_iter().take(limit).collect()
+}
+
+/// `--deep`: the same question asked from two or three angles and fused by reciprocal rank.
+///
+/// Each angle runs the whole web chain - SearXNG, its intent source, then the keyless fallbacks
+/// while the answer is still thin - in its own thread, because the angles are independent
+/// questions and asking them one after another would pay the one-second pace window once per
+/// angle. They share one clock: [`util::pace`] holds a lock around its read, its sleep and its
+/// stamp, so three threads still put one live query a second upstream. A lost backend is reported
+/// once per angle, in angle order, so the warning stream is the same on every run.
+pub fn deep_search<W: FnMut(&str)>(
+    query: &str,
+    limit: usize,
+    verbose: bool,
+    warn: &mut W,
+) -> (Vec<Row>, Option<String>) {
+    let angles = decompose_query(query);
+    let depth = limit.clamp(5, 10);
+    let mut lines: Vec<Vec<String>> = vec![Vec::new(); angles.len()];
+    let draws: Vec<Vec<Row>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(angles.len());
+        for (angle, buffer) in angles.iter().zip(lines.iter_mut()) {
+            handles.push(scope.spawn(move || {
+                let mut warn = |text: &str| buffer.push(text.to_string());
+                plain_web(angle, depth, "", verbose, &mut warn)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap_or_default())
+            .collect()
+    });
+    for buffer in lines {
+        for line in buffer {
+            warn(&line);
+        }
+    }
+    (rrf_merge(query, draws, limit), None)
+}
+
+/// The shape of a plain web answer: the SearXNG category, and whether the broad bundle or the
+/// multi-angle fusion is asked instead of the one look.
+///
+/// Three fields that each change what is sent upstream, so they travel together: the cache key is
+/// built from them, and a route that is not the plain one can never answer the plain question.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Route<'a> {
+    pub category: &'a str,
+    pub broad: bool,
+    pub deep: bool,
+}
+
+/// The whole web chain: the cache, then SearXNG (or the broad bundle, or the deep fusion), then
+/// the fallbacks while the answer is thin. `warn` is where each lost backend is reported.
 pub fn web_search<W: FnMut(&str)>(
     query: &str,
     limit: usize,
-    category: &str,
-    broad: bool,
+    route: Route<'_>,
     no_cache: bool,
     verbose: bool,
     warn: &mut W,
 ) -> (Vec<Row>, Option<String>) {
+    let Route {
+        category,
+        broad,
+        deep,
+    } = route;
     let key = cache::Key {
         source: "web",
         category,
         broad,
+        deep,
         query,
     };
     let cache_dir = cache::dir();
@@ -703,7 +931,9 @@ pub fn web_search<W: FnMut(&str)>(
     if let Some(hit) = cached {
         return (hit.rows, None);
     }
-    let (results, note) = if broad {
+    let (results, note) = if deep {
+        deep_search(query, limit, verbose, warn)
+    } else if broad {
         broad_search(query, limit, verbose, warn)
     } else {
         (plain_web(query, limit, category, verbose, warn), None)
@@ -1096,5 +1326,178 @@ mod tests {
         assert!(accept_draw("opencv read video frame", junk).is_err());
         // an empty draw is not "unrelated", it is empty
         assert_eq!(accept_draw("opencv read video frame", Vec::new()).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn the_arxiv_draw_is_asked_without_its_meta_words() {
+        assert_eq!(
+            source_query("arxiv", "attention is all you need transformer paper"),
+            "attention is all you need transformer"
+        );
+        // every other source is asked exactly what was asked
+        assert_eq!(source_query("mdn", "css grid paper"), "css grid paper");
+        assert_eq!(source_query("rfc", "tcp cubic rfc"), "tcp cubic rfc");
+    }
+
+    #[test]
+    fn a_comparison_question_is_asked_from_three_angles() {
+        assert_eq!(
+            decompose_query("sqlite vs duckdb analytics"),
+            vec![
+                "sqlite vs duckdb analytics",
+                "sqlite duckdb analytics comparison benchmark",
+                "sqlite duckdb analytics tradeoff",
+            ]
+        );
+        // each side is capped, so a long tail does not turn an angle into a paragraph
+        assert_eq!(
+            decompose_query("sqlite vs duckdb analytics benchmark 2026 review")[1],
+            "sqlite duckdb analytics benchmark comparison benchmark"
+        );
+        // a marker with nothing on one side is not a comparison
+        assert_eq!(decompose_query("vs django"), vec!["vs django", "vs django documentation reference"]);
+    }
+
+    #[test]
+    fn a_flag_query_and_a_long_query_get_their_own_angles() {
+        assert_eq!(
+            decompose_query("rg --files-with-matches"),
+            vec![
+                "rg --files-with-matches",
+                "rg files-with-matches",
+                "rg files-with-matches documentation manual",
+            ]
+        );
+        // the longest terms carry a long question, joined in the order it wrote them
+        assert_eq!(
+            decompose_query("how to configure nginx reverse proxy for websockets"),
+            vec![
+                "how to configure nginx reverse proxy for websockets",
+                "configure nginx reverse websockets",
+            ]
+        );
+        // a short question is widened with the page that documents it, and never past three
+        assert_eq!(
+            decompose_query("serde"),
+            vec!["serde", "serde documentation reference"]
+        );
+        assert!(decompose_query("   ").is_empty());
+    }
+
+    #[test]
+    fn the_fallback_probe_is_the_relaxed_question() {
+        assert_eq!(fallback_query("rg --files-with-matches"), "rg files-with-matches");
+        assert_eq!(fallback_query("django migrations squash"), "django migrations squash");
+        // the rule the probe exists for: a page that spells the option without its leading
+        // hyphens is an answer, and the raw spelling refuses it before it can be printed
+        let page = vec![Row::raw(
+            "ripgrep files-with-matches",
+            "https://docs.example/ripgrep/files-with-matches",
+            "print only the paths with at least one match",
+        )];
+        assert!(accept_draw("rg --files-with-matches", page.clone()).is_err());
+        assert!(
+            accept_draw(&fallback_query("rg --files-with-matches"), page).is_ok(),
+            "the relaxed probe discarded every fallback row"
+        );
+    }
+
+    #[test]
+    fn rrf_fusion_rewards_the_page_two_angles_agree_on() {
+        let first = vec![
+            Row::raw("shared doc alpha", "https://alpha.example/shared-doc", "the manual"),
+            Row::raw("shared doc beta", "https://beta.example/shared-doc", "the manual"),
+        ];
+        let second = vec![Row::raw(
+            "shared doc beta",
+            "https://beta.example/shared-doc",
+            "the manual",
+        )];
+        let got = rrf_merge("shared doc", vec![first, second], 5);
+        assert_eq!(got.len(), 2);
+        // the page only the first angle liked led that angle, and it still loses to agreement
+        assert_eq!(got[0].url, "https://beta.example/shared-doc");
+        // nothing to fuse is an empty answer, not a panic
+        assert!(rrf_merge("anything", vec![], 5).is_empty());
+        assert!(rrf_merge("anything", vec![vec![], vec![]], 5).is_empty());
+    }
+
+    #[test]
+    fn rrf_fusion_keeps_the_engine_union_and_the_clean_spelling() {
+        let first = vec![Row::raw(
+            "shared doc",
+            "http://www.shared.example/doc/?utm_source=hn",
+            "",
+        )
+        .with_engines(vec!["brave".into()])];
+        let second = vec![Row::raw("shared doc", "https://shared.example/doc", "the manual")
+            .with_engines(vec!["bing".into()])];
+        let got = rrf_merge("shared doc", vec![first, second], 5);
+        assert_eq!(got.len(), 1, "one page, one row");
+        assert_eq!(got[0].url, "https://shared.example/doc");
+        assert_eq!(got[0].snippet, "the manual");
+        assert_eq!(got[0].engines, vec!["brave", "bing"]);
+    }
+
+    #[test]
+    fn rrf_fusion_collapses_clones_and_keeps_the_demotions() {
+        let english = vec![
+            Row::raw(
+                "Django migrations",
+                "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+                "squash migrations",
+            ),
+            Row::raw("GitHub", "https://github.com/", ""),
+        ];
+        let cloned = vec![
+            Row::raw(
+                "Migrations (ko)",
+                "https://docs.djangoproject.com/ko/6.1/topics/migrations/",
+                "",
+            ),
+            Row::raw(
+                "장고 마이그레이션",
+                "https://velog.io/@me/django-migrations",
+                "django migrations",
+            ),
+        ];
+        let got = rrf_merge("django migrations squash", vec![english, cloned], 5);
+        let docs: Vec<&str> = got
+            .iter()
+            .map(|r| r.url.as_str())
+            .filter(|u| u.contains("topics/migrations"))
+            .collect();
+        assert_eq!(docs, vec!["https://docs.djangoproject.com/en/6.1/topics/migrations/"]);
+        // a platform bare root and a page in another script are demoted even when every angle
+        // found them: agreement between angles is not evidence that a placeholder answers
+        assert_eq!(got[0].url, docs[0]);
+        assert!(got[1..].iter().any(|r| r.url == "https://github.com/"));
+    }
+
+    #[test]
+    fn rrf_fusion_still_spreads_one_host() {
+        let mut one: Vec<Row> = (1..=4)
+            .map(|i| {
+                Row::raw(
+                    &format!("django migrations squash {}", i),
+                    &format!("https://one.example/p{}", i),
+                    "",
+                )
+            })
+            .collect();
+        one.push(Row::raw("Django migrations", "https://two.example/django", ""));
+        let got = rrf_merge("django migrations squash", vec![one], 8);
+        let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            vec![
+                "https://one.example/p1",
+                "https://one.example/p2",
+                "https://two.example/django",
+                "https://one.example/p3",
+                "https://one.example/p4",
+            ],
+            "a fused draw let one host take every primary slot"
+        );
     }
 }
