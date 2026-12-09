@@ -1001,14 +1001,18 @@ fn clone_rank(query: &str, url: &str) -> (i32, (u8, u32, u32, u32), u8) {
     )
 }
 
-/// Locale and version clones of one documentation page as one row: `/en/6.1/topics/x/`,
-/// `/en/6.0/topics/x/` and `/ko/6.1/topics/x/` are the same page. The locale that matches the
-/// query's script wins, then the newest version, and the provenance of the lost clones is kept.
-pub fn collapse_clones(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
+/// Locale and version clones of one documentation page as one row, returning both the surviving
+/// rows and a map from every input row's [`canonical_key`] to its surviving group index.
+pub fn collapse_clones_groups(
+    query: &str,
+    rows: Vec<crate::row::Row>,
+) -> (Vec<crate::row::Row>, std::collections::HashMap<String, usize>) {
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut seen_cross: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut groups: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut out: Vec<crate::row::Row> = Vec::new();
     for row in rows {
+        let ckey = canonical_key(&row.url);
         let shape = clone_shape(&row.url);
         let existing = seen.get(&shape.key).copied().or_else(|| {
             shape
@@ -1022,12 +1026,18 @@ pub fn collapse_clones(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::ro
             if let Some(ck) = shape.cross_host_key {
                 seen_cross.insert(ck, idx);
             }
+            if !ckey.is_empty() {
+                groups.insert(ckey, idx);
+            }
             out.push(row);
             continue;
         };
         seen.entry(shape.key).or_insert(i);
         if let Some(ck) = shape.cross_host_key {
             seen_cross.entry(ck).or_insert(i);
+        }
+        if !ckey.is_empty() {
+            groups.insert(ckey, i);
         }
         let previous = out[i].clone();
         let mut engines = previous.engines.clone();
@@ -1040,7 +1050,14 @@ pub fn collapse_clones(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::ro
         kept.engines = engines;
         out[i] = kept;
     }
-    out
+    (out, groups)
+}
+
+/// Locale and version clones of one documentation page as one row: `/en/6.1/topics/x/`,
+/// `/en/6.0/topics/x/` and `/ko/6.1/topics/x/` are the same page. The locale that matches the
+/// query's script wins, then the newest version, and the provenance of the lost clones is kept.
+pub fn collapse_clones(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
+    collapse_clones_groups(query, rows).0
 }
 
 /// The score a row is sorted by: [`evidence_score`], with its sign flipped when the query asks
