@@ -330,3 +330,136 @@ fn a_thin_searxng_answer_merges_the_scraper_draw() {
     assert_eq!(merged.len(), 3, "both draws survive the merge");
     assert_eq!(merged[0].engines, vec!["brave", "bing"]);
 }
+
+// ---------------------------------------------------------------- fusion
+
+#[test]
+fn research_and_code_are_fusion_modes_and_not_keyless_sources() {
+    for name in ["research", "code"] {
+        assert!(sources::fetcher(name).is_none(), "{} is in the API table", name);
+    }
+    let help = sources::sources_help();
+    assert!(help.contains("research") && help.contains("code"), "{}", help);
+    assert_eq!(
+        sources::RESEARCH_SOURCES,
+        ["arxiv", "openalex", "crossref", "github"]
+    );
+    assert_eq!(sources::CODE_SOURCES, ["github", "so", "hn"]);
+}
+
+#[test]
+fn arxiv_versions_and_doi_spellings_share_one_key() {
+    let key = sources::research_dedupe_key;
+    assert_eq!(
+        key("https://arxiv.org/abs/1706.03762v1"),
+        key("http://arxiv.org/abs/1706.03762v7")
+    );
+    assert_eq!(
+        key("https://arxiv.org/abs/1706.03762v1"),
+        key("http://arxiv.org/pdf/1706.03762")
+    );
+    assert_eq!(
+        key("https://doi.org/10.1016/j.cell.2015.12.041"),
+        key("http://dx.doi.org/10.1016/j.cell.2015.12.041")
+    );
+    assert_eq!(
+        key("https://doi.org/10.48550/arXiv.1706.03762"),
+        key("https://arxiv.org/abs/1706.03762v7")
+    );
+    assert_ne!(
+        key("https://example.org/a"),
+        key("https://example.org/b"),
+        "different pages never collapse"
+    );
+}
+
+#[test]
+fn a_paper_found_by_three_sources_is_one_row_with_three_engines() {
+    let title = "Attention Is All You Need";
+    let pools = vec![
+        sources::tag_source(
+            vec![Row::raw(title, "https://arxiv.org/abs/1706.03762v1", "")],
+            "arxiv",
+        ),
+        sources::tag_source(
+            vec![Row::raw(
+                title,
+                "https://doi.org/10.48550/arXiv.1706.03762",
+                "NeurIPS 2017 · high citation count",
+            )],
+            "openalex",
+        ),
+        sources::tag_source(
+            vec![Row::raw(
+                title,
+                "https://dx.doi.org/10.48550/arXiv.1706.03762",
+                "NeurIPS 2017",
+            )],
+            "crossref",
+        ),
+    ];
+    let got = sources::merge_bundle("attention is all you need", pools, 5);
+    assert_eq!(got.len(), 1, "one paper, one row");
+    assert_eq!(got[0].engines, vec!["arxiv", "openalex", "crossref"]);
+    assert_eq!(got[0].url, "https://doi.org/10.48550/arXiv.1706.03762");
+    assert!(got[0].snippet.contains("NeurIPS"));
+}
+
+#[test]
+fn a_fused_bundle_spreads_the_hosts_without_losing_coverage() {
+    let mut first = Vec::new();
+    for i in 1..=5 {
+        first.push(Row::raw(
+            &format!("django migrations squash {}", i),
+            &format!("https://one.example/p{}", i),
+            "",
+        ));
+    }
+    let second = vec![
+        Row::raw("Django migrations", "https://two.example/django", ""),
+        Row::raw("Squash with Django", "https://three.example/squash", "django"),
+    ];
+    let got = sources::merge_bundle(
+        "django migrations squash",
+        vec![
+            sources::tag_source(first, "arxiv"),
+            sources::tag_source(second, "crossref"),
+        ],
+        8,
+    );
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://one.example/p1",
+            "https://one.example/p2",
+            "https://two.example/django",
+            "https://three.example/squash",
+            "https://one.example/p3",
+            "https://one.example/p4",
+            "https://one.example/p5",
+        ]
+    );
+}
+
+#[test]
+fn a_fused_fixture_bundle_names_every_source_it_used() {
+    let arxiv = sources::tag_source(search::parse_arxiv(&fixture("arxiv.xml")), "arxiv");
+    let openalex = sources::tag_source(sources::parse_openalex(&json("openalex.json")), "openalex");
+    let crossref = sources::tag_source(sources::parse_crossref(&json("crossref.json")), "crossref");
+    let github = sources::tag_source(search::parse_github_repos(&json("gh_repos.json")), "github");
+    let got = sources::merge_bundle(
+        "retinaface face detection",
+        vec![arxiv, openalex, crossref, github],
+        10,
+    );
+    assert_eq!(got.len(), 4, "four distinct pages, none collapsed");
+    for name in ["arxiv", "openalex", "crossref", "github"] {
+        assert!(
+            got.iter()
+                .any(|r| r.engines.iter().any(|e| e == name)),
+            "{} is missing from the fused provenance",
+            name
+        );
+    }
+}

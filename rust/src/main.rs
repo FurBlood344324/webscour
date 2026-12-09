@@ -23,11 +23,12 @@ const MAIN_DOC: &str = "wsc - keyless search from the command line, with small o
     wsc --self-test
     wsc --version
 
-`--source` is one of web, github, so, hn, arxiv, discourse:<base>, rss:<feed-url>, or a keyless
-API source:
+`--source` is one of web, github, so, hn, arxiv, research, code, discourse:<base>,
+rss:<feed-url>, or a keyless API source:
 wikipedia, openalex, crossref, arxiv-api, europepmc, pubmed, pypi, npm, crates, devto, wayback,
-googlenews, bbc. `--fresh` restricts to the freshness rows (Google News, BBC, SearXNG news) and
-sorts by publication date.
+googlenews, bbc. `research` fuses arXiv, OpenAlex, Crossref and GitHub repositories in parallel;
+`code` fuses GitHub repositories, Stack Overflow and Hacker News in parallel. `--fresh` restricts
+to the freshness rows (Google News, BBC, SearXNG news) and sorts by publication date.
 
 `--source web` asks a LOCAL SearXNG (127.0.0.1:8888, WEBSEARCH_SEARXNG overrides) first and
 falls back to DuckDuckGo lite, DuckDuckGo html and Bing, in that order. At most one live web
@@ -256,6 +257,17 @@ fn cmd_search(argv: &[String]) -> i32 {
             Ok(r) => results = r,
             Err(e) => eprintln!("backend hn: {}", e),
         },
+        "research" | "code" => {
+            // Both fusions fetch their sources in parallel and fail open one source at a time:
+            // a source that errored is named on stderr and the healthy pools still answer.
+            let (rows, footer) = if a.source == "research" {
+                sources::research(&a.query, a.limit)
+            } else {
+                sources::code(&a.query, a.limit)
+            };
+            results = rows;
+            note = footer;
+        },
         "arxiv" => match search::arxiv_search(&a.query, a.limit) {
             Ok(r) => results = r,
             Err(e) => eprintln!("backend arxiv: {}", e),
@@ -359,5 +371,50 @@ mod tests {
     #[test]
     fn a_missing_query_is_a_usage_error() {
         assert!(parse_search(&args(&["--json"])).is_err());
+    }
+
+    #[test]
+    fn the_fusion_sources_parse() {
+        let research = parse_search(&args(&["attention", "--source", "research", "--limit", "3"])).unwrap();
+        assert_eq!(research.source, "research");
+        assert_eq!(research.limit, 3);
+        let code = parse_search(&args(&["serde", "--source=code", "--json"])).unwrap();
+        assert_eq!(code.source, "code");
+        assert!(code.json);
+    }
+
+    #[test]
+    fn the_fusion_sources_reject_a_category() {
+        // The guard runs before any fetch, so this is a reading of argv, not a live query.
+        for source in ["research", "code"] {
+            assert_eq!(
+                run(&args(&["search", "x", "--source", source, "--category", "it"])),
+                2,
+                "{} accepted --category",
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn the_fusion_sources_reject_fresh() {
+        for source in ["research", "code"] {
+            assert_eq!(
+                run(&args(&["search", "x", "--source", source, "--fresh"])),
+                2,
+                "{} accepted --fresh",
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn the_fusion_names_are_not_keyless_api_sources() {
+        // They are handled by the CLI, not by the `--source` API table, so `fetcher` must not
+        // answer for them and a typo must stay a typo.
+        for name in ["research", "code"] {
+            assert!(sources::fetcher(name).is_none());
+        }
+        assert_eq!(run(&args(&["search", "x", "--source", "reserch"])), 2);
     }
 }
