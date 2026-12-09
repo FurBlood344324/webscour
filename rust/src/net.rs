@@ -289,8 +289,9 @@ pub fn append_text(have: &str, add: &str) -> String {
 }
 
 /// Unwrap the redirect shells DDG and Bing put in front of a result URL, then strip the noise
-/// of the click: a fragment and the tracking parameters say how a reader arrived, never which
-/// page was reached, so no row carries them out.
+/// of the click: the tracking parameters and the scroll-to-text fragment say how a reader
+/// arrived, never which page was reached. A real anchor stays, because
+/// `#asyncio.Task.cancel` is the part of the page the link meant to land on.
 pub fn unwrap_url(href: &str) -> String {
     let found = unwrap_shell(href);
     if found.is_empty() {
@@ -412,14 +413,19 @@ mod tests {
     }
 
     #[test]
-    fn the_click_tail_of_an_unwrapped_url_is_dropped() {
+    fn the_click_tail_of_an_unwrapped_url_is_dropped_and_an_anchor_is_not() {
         assert_eq!(
             unwrap_url("https://example.org/x?utm_source=serp&utm_medium=click#section"),
-            "https://example.org/x"
+            "https://example.org/x#section"
         );
         assert_eq!(
             unwrap_url("https://example.org/x?a=1&fbclid=2"),
             "https://example.org/x?a=1"
+        );
+        // a text fragment is a highlight of a phrase, not a section, so it goes
+        assert_eq!(
+            unwrap_url("https://example.org/x#:~:text=click%20tail"),
+            "https://example.org/x"
         );
         // a redirect shell is unwrapped first and cleaned after, never the other way round
         assert_eq!(
