@@ -791,7 +791,13 @@ pub fn research_dedupe_key(url: &str) -> String {
         }
     }
     if host == "doi.org" || host == "dx.doi.org" {
-        let doi = path.trim_start_matches('/').to_ascii_lowercase();
+        let doi = path
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('/')
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
         if let Some(id) = doi.strip_prefix("10.48550/arxiv.") {
             return format!("arxiv:{}", strip_version(id));
         }
@@ -802,15 +808,19 @@ pub fn research_dedupe_key(url: &str) -> String {
     key
 }
 
-/// The paper id in an arXiv path: `/abs/1706.03762v7`, `/pdf/1706.03762` and an old-style
-/// `abs/hep-th/9901001v2` all yield the id without its version.
+/// The paper id in an arXiv path: `/abs/1706.03762v7`, `/pdf/1706.03762`, `/html/1706.03762v1`
+/// and an old-style `abs/hep-th/9901001v2` all yield the lowercased id without its version.
 fn arxiv_path_id(path: &str) -> Option<String> {
-    let rest = path
-        .strip_prefix("/abs/")
-        .or_else(|| path.strip_prefix("/pdf/"))?
+    let lower = path
         .split('?')
         .next()
-        .unwrap_or("");
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("/abs/")
+        .or_else(|| lower.strip_prefix("/pdf/"))
+        .or_else(|| lower.strip_prefix("/html/"))?
+        .trim_end_matches('/');
     let id = strip_version(rest);
     if id.is_empty() {
         None
