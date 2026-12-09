@@ -231,9 +231,10 @@ fn cmd_search(argv: &[String]) -> i32 {
         return 2;
     }
 
-    // The web route keys its own cache inside `web_search`, because only that route knows what a
-    // broad answer is. The keyless API table is keyed here. A fusion is never cached: its answer
-    // carries a live GitHub rate-limit footer, and a cached footer would be a stale number.
+    // The web route keys its own cache inside `web_search` (omitting live GitHub rate-limit
+    // footers on `--broad` hits so no stale remaining count is ever replayed). The keyless API
+    // table is keyed here. Named fusions (`research`, `code`) and `github` stay uncached so
+    // explicit GitHub/bundle queries always report fresh repository and rate-limit state.
     let cache_key = cache::Key {
         source: &a.source,
         category: &a.category,
