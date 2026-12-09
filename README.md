@@ -44,7 +44,7 @@ document converter, no package manager.
 
 ```bash
 wsc --version
-wsc --self-test        # 35 offline checks, compiled into the binary
+wsc --self-test        # 47 offline checks, compiled into the binary
 ```
 
 `--self-test` parses the bundled fixtures with the same code the live path uses, so a built binary
@@ -84,7 +84,9 @@ answer: stderr carries failures only, and a non-zero exit is a real failure, nev
 
 | `--source` | Service | Notes |
 |---|---|---|
-| `web` (default) | local SearXNG, then DuckDuckGo lite, DuckDuckGo html, Bing | each row tagged `[naver,bing]`; a fallback prints one `backend <name>: <reason>` line |
+| `web` (default) | local SearXNG, then DuckDuckGo lite, DuckDuckGo html, Bing | each row tagged `[yahoo,abcnyheter]`; thin answers merge fallbacks; stderr reports lost backends |
+| `research` | parallel fusion: `arxiv`, `openalex`, `crossref`, `github` repos | zero-credit paper + code search; collapses arXiv versions and DOIs with merged provenance |
+| `code` | parallel fusion: `github` repos, `so`, `hn` | zero-credit developer bundle; fails open per source |
 | `github` | api.github.com repositories and issues | unauthenticated, 10 requests/min, remaining budget printed |
 | `so` | Stack Exchange API, `site=stackoverflow` | answered/open, tags |
 | `hn` | hn.algolia.com | story points, comment counts |
@@ -150,9 +152,9 @@ The page verbs (`fetch`, `pdf`, `map`, `crawl`) are not here; they live in Firec
 
 ```bash
 cd rust
-cargo test --release              # 57 tests: pure parsers plus the fixture suite, offline
+cargo test --release              # 116 tests: pure parsers, ranking, fusion plus fixtures, offline
 cargo clippy --release --all-targets
-./target/release/wsc --self-test  # 35 checks, compiled in
+./target/release/wsc --self-test  # 47 checks, compiled in
 ```
 
 The eval is a release-time measurement, not a gate: 40 labelled queries, hit at 3, median latency.
