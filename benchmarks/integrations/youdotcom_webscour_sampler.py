@@ -4,8 +4,8 @@ Drop this file into:
     src/evals/samplers/applied_samplers/webscour_sampler.py
 
 and register an instance in `src/evals/configs/samplers.py`:
-    WebscourSampler(sampler_name="webscour_v050", max_results=10)
-    WebscourSampler(sampler_name="webscour_v050_deep", max_results=10, deep=True)
+    WebscourSampler(sampler_name="webscour_v060", max_results=10)
+    WebscourSampler(sampler_name="webscour_v060_deep", max_results=10, deep=True)
 
 Requires `wsc` on PATH (`cargo install webscour`). No API key is required.
 """
@@ -70,12 +70,17 @@ class WebscourSampler(BaseSDKSampler):
         )
 
     def _initialize_client(self) -> None:
-        resolved = shutil.which(self.wsc_bin)
+        # Resolve lazily: importing/registering SAMPLERS in CI without `wsc` on PATH must not crash.
+        self.client = shutil.which(self.wsc_bin)
+
+    def _require_client(self) -> str:
+        resolved = self.client or shutil.which(self.wsc_bin)
         if not resolved:
             raise FileNotFoundError(
                 f"webscour binary '{self.wsc_bin}' not found on PATH (install with `cargo install webscour`)"
             )
         self.client = resolved
+        return resolved
 
     def _build_cmd(self, query: str) -> list[str]:
         binary = self.client or self.wsc_bin
@@ -89,8 +94,7 @@ class WebscourSampler(BaseSDKSampler):
         return cmd
 
     def _get_search_results_impl(self, query: str) -> list[dict[str, Any]]:
-        if not self.client:
-            self._initialize_client()
+        self._require_client()
         proc = subprocess.run(
             self._build_cmd(query),
             capture_output=True,
@@ -125,6 +129,9 @@ class WebscourSampler(BaseSDKSampler):
 
 
 def _self_test() -> None:
+    # Instantiation must succeed even if the binary is absent from PATH (CI-safe import).
+    missing = WebscourSampler(sampler_name="webscour_missing", wsc_bin="definitely-not-a-real-wsc-binary")
+    assert missing.client is None
     s = WebscourSampler(sampler_name="webscour_test", max_results=5, deep=True)
     cmd = s._build_cmd("rust async runtime")
     assert "--limit" in cmd and "5" in cmd and "--deep" in cmd and "--json" in cmd, cmd

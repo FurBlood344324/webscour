@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="576" viewBox="0 0 1120 576" role="img" aria-label="Two panel chart: bare root noise by suite, and cost per thousand queries.">
+<defs>
+<pattern id="hatch-diag" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(45)">
+<line x1="0" y1="0" x2="0" y2="7" stroke="#736b5e" stroke-width="1.7" />
+</pattern>
+</defs>
+<rect x="0" y="0" width="1120" height="576" fill="#f5f2ea" />
+<text x="56" y="44" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10" fill="#5e594f" text-anchor="start" letter-spacing="1.9">WEBSCOUR BENCHMARKS / V0.5.0 VS V0.6.0</text>
+<text x="56" y="84" font-family="Georgia,'DejaVu Serif',serif" font-size="33" fill="#161513" text-anchor="start" font-weight="bold">Noise and cost</text>
+<text x="56" y="110" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="12.3" fill="#5e594f" text-anchor="start">Bare-root noise across the three suites, and list price per 1,000 queries.</text>
+<text x="56" y="128" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="12.3" fill="#5e594f" text-anchor="start">n=100 per suite, cold runs with --no-cache. Every webscour run lands at $0.00 / 1k.</text>
+<text x="56" y="160" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.8" fill="#161513" text-anchor="start" letter-spacing="1.5">BARE-ROOT NOISE</text>
+<text x="56" y="177" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11" fill="#5e594f" text-anchor="start">Share of returned rows that are bare domain homepages. Lower is better.</text>
+<rect x="56" y="187.4" width="11" height="11" fill="url(#hatch-diag)" stroke="#cfc8b8" stroke-width="1.2" />
+<text x="74" y="197" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="10.8" fill="#161513" text-anchor="start">raw-searxng</text>
+<rect x="164.7" y="187.4" width="11" height="11" fill="#161513" stroke="#161513" stroke-width="1.2" />
+<text x="182.7" y="197" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="10.8" fill="#161513" text-anchor="start">wsc 0.5.0</text>
+<rect x="261.7" y="187.4" width="11" height="11" fill="#c4381c" stroke="#161513" stroke-width="1.2" />
+<text x="279.7" y="197" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="10.8" fill="#161513" text-anchor="start">wsc 0.6.0</text>
+<text x="482" y="208" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.2" fill="#5e594f" text-anchor="end" letter-spacing="1.4">PERCENT</text>
+<line x1="212" y1="216" x2="212" y2="387.9" stroke="#e6dfd1" stroke-width="1" />
+<text x="214" y="403.9" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.1" fill="#5e594f" text-anchor="start">0</text>
+<line x1="302" y1="216" x2="302" y2="387.9" stroke="#e6dfd1" stroke-width="1" />
+<text x="302" y="403.9" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.1" fill="#5e594f" text-anchor="middle">1</text>
+<line x1="392" y1="216" x2="392" y2="387.9" stroke="#e6dfd1" stroke-width="1" />
+<text x="392" y="403.9" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.1" fill="#5e594f" text-anchor="middle">2</text>
+<line x1="482" y1="216" x2="482" y2="387.9" stroke="#e6dfd1" stroke-width="1" />
+<text x="482" y="403.9" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.1" fill="#5e594f" text-anchor="middle">3</text>
+<line x1="212" y1="387.9" x2="482" y2="387.9" stroke="#cfc8b8" stroke-width="1.2" />
+<text x="200" y="250.7" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11.4" fill="#161513" text-anchor="end">SimpleQA Verified</text>
+<rect x="212" y="224.7" width="72" height="12" fill="url(#hatch-diag)" stroke="#cfc8b8" stroke-width="1.3" />
+<text x="292" y="233.8" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.9" fill="#161513" text-anchor="start">0.8%</text>
+<rect x="212" y="240.7" width="3" height="12" fill="#161513" stroke="#161513" stroke-width="1.3" />
+<text x="223" y="249.8" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.9" fill="#161513" text-anchor="start">0.0%</text>
+<rect x="212" y="256.6" width="3" height="12" fill="#c4381c" stroke="#161513" stroke-width="1.3" />
+<text x="223" y="265.8" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.9" fill="#161513" text-anchor="start">0.0%</text>
+<text x="200" y="303.9" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11.4" fill="#161513" text-anchor="end">FRAMES</text>
+<rect x="212" y="277.9" width="63" height="12" fill="url(#hatch-diag)" stroke="#cfc8b8" stroke-width="1.3" />
+<text x="283" y="287.1" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.9" fill="#161513" text-anchor="start">0.7%</text>
+<rect x="212" y="293.9" width="3" height="12" fill="#161513" stroke="#161513" stroke-width="1.3" />
+<text x="223" y="303.1" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.9" fill="#161513" text-anchor="start">0.0%</text>
+<rect x="212" y="309.9" width="3" height="12" fill="#c4381c" stroke="#161513" stroke-width="1.3" />
+<text x="223" y="319.1" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.9" fill="#161513" text-anchor="start">0.0%</text>
+<text x="200" y="357.2" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11.4" fill="#161513" text-anchor="end">OB-Company-News</text>
+<rect x="212" y="331.2" width="252" height="12" fill="url(#hatch-diag)" stroke="#cfc8b8" stroke-width="1.3" />
+<text x="472" y="340.4" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.9" fill="#161513" text-anchor="start">2.8%</text>
+<rect x="212" y="347.2" width="3" height="12" fill="#161513" stroke="#161513" stroke-width="1.3" />
+<text x="223" y="356.4" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.9" fill="#161513" text-anchor="start">0.0%</text>
+<rect x="212" y="363.2" width="3" height="12" fill="#c4381c" stroke="#161513" stroke-width="1.3" />
+<text x="223" y="372.4" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.9" fill="#161513" text-anchor="start">0.0%</text>
+<text x="56" y="433.9" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.9" fill="#5e594f" text-anchor="start">wsc returns 0.0% bare-root rows on every suite.</text>
+<text x="566" y="160" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.8" fill="#161513" text-anchor="start" letter-spacing="1.5">COST PER 1,000 QUERIES</text>
+<text x="566" y="177" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11" fill="#5e594f" text-anchor="start">Published list prices for a single query at 10 results. webscour runs locally.</text>
+<rect x="566" y="187.4" width="11" height="11" fill="#c4381c" stroke="#161513" stroke-width="1.2" />
+<text x="584" y="197" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="10.8" fill="#161513" text-anchor="start">webscour, self-hosted</text>
+<rect x="733.6" y="187.4" width="11" height="11" fill="#8d8475" stroke="#cfc8b8" stroke-width="1.2" />
+<text x="751.6" y="197" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="10.8" fill="#161513" text-anchor="start">commercial list price</text>
+<text x="987.6" y="208" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.2" fill="#5e594f" text-anchor="end" letter-spacing="1.4">USD</text>
+<line x1="762" y1="216" x2="762" y2="390" stroke="#e6dfd1" stroke-width="1" />
+<text x="764" y="406" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.1" fill="#5e594f" text-anchor="start">$0</text>
+<line x1="818.4" y1="216" x2="818.4" y2="390" stroke="#e6dfd1" stroke-width="1" />
+<text x="818.4" y="406" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.1" fill="#5e594f" text-anchor="middle">$2</text>
+<line x1="874.8" y1="216" x2="874.8" y2="390" stroke="#e6dfd1" stroke-width="1" />
+<text x="874.8" y="406" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.1" fill="#5e594f" text-anchor="middle">$4</text>
+<line x1="931.2" y1="216" x2="931.2" y2="390" stroke="#e6dfd1" stroke-width="1" />
+<text x="931.2" y="406" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.1" fill="#5e594f" text-anchor="middle">$6</text>
+<line x1="987.6" y1="216" x2="987.6" y2="390" stroke="#e6dfd1" stroke-width="1" />
+<text x="987.6" y="406" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.1" fill="#5e594f" text-anchor="middle">$8</text>
+<line x1="762" y1="390" x2="987.6" y2="390" stroke="#cfc8b8" stroke-width="1.2" />
+<text x="750" y="237.5" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11.4" fill="#161513" text-anchor="end" font-weight="bold">webscour (local SearXNG)</text>
+<rect x="762" y="227" width="3" height="13" fill="#c4381c" stroke="#161513" stroke-width="1.4" />
+<text x="774" y="237.2" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.4" fill="#161513" text-anchor="start">$0.00</text>
+<text x="750" y="264.5" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11.4" fill="#161513" text-anchor="end">Firecrawl Cloud (/v2/search)</text>
+<rect x="762" y="254" width="141" height="13" fill="#8d8475" stroke="#cfc8b8" stroke-width="1.4" />
+<text x="912" y="264.2" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.4" fill="#161513" text-anchor="start">$5.00</text>
+<text x="750" y="291.5" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11.4" fill="#161513" text-anchor="end">Brave Search API</text>
+<rect x="762" y="281" width="141" height="13" fill="#8d8475" stroke="#cfc8b8" stroke-width="1.4" />
+<text x="912" y="291.2" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.4" fill="#161513" text-anchor="start">$5.00</text>
+<text x="750" y="318.5" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11.4" fill="#161513" text-anchor="end">Exa (fast to deep tier)</text>
+<rect x="903" y="308" width="56.4" height="13" fill="#8d8475" stroke="#cfc8b8" stroke-width="1.4" />
+<text x="968.4" y="318.2" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.4" fill="#161513" text-anchor="start">$5.00-7.00</text>
+<text x="750" y="345.5" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11.4" fill="#161513" text-anchor="end">Tavily</text>
+<rect x="762" y="335" width="225.6" height="13" fill="#8d8475" stroke="#cfc8b8" stroke-width="1.4" />
+<text x="996.6" y="345.2" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.4" fill="#161513" text-anchor="start">$8.00</text>
+<text x="750" y="372.5" font-family="'DejaVu Sans','Helvetica Neue',system-ui,sans-serif" font-size="11.4" fill="#161513" text-anchor="end">Perplexity API</text>
+<rect x="762" y="362" width="141" height="13" fill="#8d8475" stroke="#cfc8b8" stroke-width="1.4" />
+<text x="912" y="372.2" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10.4" fill="#161513" text-anchor="start">$5.00</text>
+<line x1="56" y1="463.9" x2="1064" y2="463.9" stroke="#cfc8b8" stroke-width="1" />
+<text x="56" y="485.9" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10" fill="#5e594f" text-anchor="start">Commercial prices are published list prices per 1,000 queries at 10 results (Firecrawl: 2 credits / 10 results on Standard; Exa: fast to deep).</text>
+<text x="56" y="501.4" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10" fill="#5e594f" text-anchor="start">Commercial recall numbers come from an LLM-extracted, LLM-judged protocol, while our AR and URL are strict</text>
+<text x="56" y="516.9" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="10" fill="#5e594f" text-anchor="start">substring and canonical URL matches. Accuracy is not like for like; cost per query is. Noise is measured here only.</text>
+<text x="56" y="544.4" font-family="'JetBrains Mono','DejaVu Sans Mono',ui-monospace,monospace" font-size="9.4" fill="#6b6559" text-anchor="start">source: benchmarks/results/v0.5.0-summary.json and v0.6.0-summary.json plus published vendor list prices</text>
+</svg>
