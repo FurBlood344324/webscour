@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>webscour: keyless web search for agents, specimen 0.6</title>
+<meta name="description" content="One query in, numbered rows out. wsc asks a local SearXNG first, carries one free API per kind of question, and prints terminal-sized rows with no key, no account and no log.">
+<link rel="canonical" href="https://furblood344324.github.io/webscour/">
+<meta name="theme-color" content="#F5F2EA" id="theme-color">
+<meta name="color-scheme" content="light dark">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="webscour">
+<meta property="og:url" content="https://furblood344324.github.io/webscour/">
+<meta property="og:title" content="webscour: one query in, numbered rows out">
+<meta property="og:description" content="A keyless web search CLI for agents. Local SearXNG first, one free API per kind of question, $0.00 per query. Blind retrieval numbers against raw SearXNG included.">
+<meta property="og:image" content="https://furblood344324.github.io/webscour/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="webscour specimen 0.6, one query in, numbered rows out">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="webscour: one query in, numbered rows out">
+<meta name="twitter:description" content="Keyless web search for agents. 84.0% URL@10 on blind SimpleQA, 0.0% bare-root noise, $0.00 per 1,000 queries.">
+<meta name="twitter:image" content="https://furblood344324.github.io/webscour/assets/og.png">
+
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300..700;1,6..72,300..600&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script>
+(function () {
+  try {
+    var stored = localStorage.getItem('wsc-theme');
+    if (stored === 'dark' || stored === 'light') {
+      document.documentElement.setAttribute('data-theme', stored);
+    }
+  } catch (e) {}
+})();
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "webscour",
+  "alternateName": "wsc",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Linux",
+  "description": "Keyless web search CLI for agents. A local SearXNG first, then free APIs for papers, packages, repositories and feeds.",
+  "url": "https://furblood344324.github.io/webscour/",
+  "codeRepository": "https://github.com/FurBlood344324/webscour",
+  "license": "https://opensource.org/licenses/MIT",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="masthead">
+  <div class="masthead-strip shell">
+    <p class="strip-line">Keyless web search / Linux / Rust 1.75+</p>
+    <div class="strip-actions">
+      <span class="stamp">No key / $0.00</span>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false" title="Switch to dark">
+        <span class="theme-glyph" aria-hidden="true"></span>
+        <span class="theme-text">Light</span>
+      </button>
+    </div>
+  </div>
+  <div class="masthead-main shell">
+    <a class="brand" href="#demo" aria-label="webscour, top of page">
+      <svg class="mark" viewBox="0 0 128 128" width="34" height="34" aria-hidden="true" focusable="false">
+        <g fill="currentColor">
+          <rect x="4" y="36" width="24" height="24"></rect>
+          <rect x="4" y="68" width="24" height="24"></rect>
+          <rect x="4" y="100" width="24" height="24"></rect>
+          <rect x="36" y="4" width="24" height="24"></rect>
+          <rect x="36" y="68" width="24" height="24"></rect>
+          <rect x="36" y="100" width="24" height="24"></rect>
+          <rect x="68" y="4" width="24" height="24"></rect>
+          <rect x="68" y="36" width="24" height="24"></rect>
+          <rect x="68" y="100" width="24" height="24"></rect>
+          <rect x="100" y="4" width="24" height="24"></rect>
+          <rect x="100" y="36" width="24" height="24"></rect>
+          <rect x="100" y="68" width="24" height="24"></rect>
+        </g>
+        <g class="blade" fill="none" stroke-width="7" stroke-linecap="butt">
+          <path d="M4 26 L26 4"></path>
+          <path d="M36 58 L58 36"></path>
+          <path d="M68 90 L90 68"></path>
+          <path d="M100 122 L122 100"></path>
+        </g>
+      </svg>
+      <span class="brand-text">
+        <span class="brand-name">Webscour</span>
+        <span class="brand-spec">Specimen 0.6</span>
+      </span>
+    </a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#demo"><span>01</span> Demo</a>
+      <a href="#pipeline"><span>02</span> Pipeline</a>
+      <a href="#benchmarks"><span>03</span> Benchmarks</a>
+      <a href="#sources"><span>04</span> Sources</a>
+      <a href="#install"><span>05</span> Install</a>
+    </nav>
+    <div class="masthead-links">
+      <a class="link-ext" href="https://github.com/FurBlood344324/webscour">GitHub</a>
+      <a class="link-ext" href="https://crates.io/crates/webscour">crates.io</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- 01 DEMO -->
+  <section class="section section-hero" id="demo">
+    <div class="shell hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow">A keyless web search CLI for agents</p>
+        <h1 class="display">One query in,<br><em>numbered rows</em> out.</h1>
+        <p class="lede"><code>wsc</code> asks a local SearXNG first, falls back to the DuckDuckGo and Bing scrapers, and carries one free API for each kind of question: a package, a paper, a repository, a story, a feed. One binary, four crates deep, no key, and rows sized for a terminal instead of raw HTML.</p>
+
+        <div class="install" role="group" aria-label="Install command">
+          <span class="install-prompt" aria-hidden="true">$</span>
+          <code class="install-cmd">cargo install webscour</code>
+          <button class="copy-btn" type="button" data-copy="cargo install webscour" aria-label="Copy install command">Copy</button>
+        </div>
+        <p class="verify"><span class="verify-mark" aria-hidden="true"></span><code>wsc --self-test</code> runs 72 offline checks compiled into the binary, so a built copy proves itself without a network call.</p>
+
+        <div class="kpi-grid">
+          <article class="kpi">
+            <p class="kpi-label">SimpleQA / URL@10</p>
+            <p class="kpi-value"><span data-kpi="simpleqa.url10">84.0</span><span class="kpi-unit">%</span></p>
+            <p class="kpi-meta"><span>held-out, n=100</span><span class="kpi-delta" data-kpi-delta="simpleqa.url10">+5.0 vs raw</span></p>
+          </article>
+          <article class="kpi">
+            <p class="kpi-label">FRAMES / URL@5</p>
+            <p class="kpi-value"><span data-kpi="frames.url5">66.0</span><span class="kpi-unit">%</span></p>
+            <p class="kpi-meta"><span>multi-hop, n=100</span><span class="kpi-delta" data-kpi-delta="frames.url5">+7.0 vs raw</span></p>
+          </article>
+          <article class="kpi">
+            <p class="kpi-label">Internal v1 / Hit@3</p>
+            <p class="kpi-value"><span data-kpi="internal.hit3">80.0</span><span class="kpi-unit">%</span></p>
+            <p class="kpi-meta"><span>dev docs, n=40</span><span class="kpi-delta">own suite</span></p>
+          </article>
+          <article class="kpi">
+            <p class="kpi-label">Bare-root noise</p>
+            <p class="kpi-value"><span data-kpi="simpleqa.bare">0.0</span><span class="kpi-unit">%</span></p>
+            <p class="kpi-meta"><span>0.0% foreign script</span><span class="kpi-delta">$0.00 / 1k</span></p>
+          </article>
+        </div>
+        <p class="seed-note">0.6.0 figures are cold --no-cache runs on release commit 8f41c3e; FIG 03 keeps raw SearXNG and 0.5.0 side by side.</p>
+      </div>
+
+      <figure class="fig fig-stage" id="fig01">
+        <div class="fig-head">
+          <span class="fig-no">FIG 01</span>
+          <span class="fig-title">Agent live session</span>
+          <div class="seg" role="group" aria-label="Stage source">
+            <button class="seg-btn" type="button" data-stage-mode="gif" aria-pressed="false" title="Play the recorded GIF">GIF</button>
+            <button class="seg-btn is-on" type="button" data-stage-mode="replay" aria-pressed="true">Interactive replay</button>
+          </div>
+        </div>
+        <div class="fig-grid">
+          <div class="stage" id="stage">
+            <div class="stage-bar">
+              <span>wsc 0.6.0 / linux x86_64</span>
+              <span class="stage-bar-right">no key<span class="stage-dot" aria-hidden="true"></span>$0.00</span>
+            </div>
+            <img class="stage-gif" id="stage-gif" alt="Animated terminal recording of an agent running wsc search across web and RFC sources" hidden>
+            <div class="stage-body" id="stage-term">
+              <div class="term-line"><span class="term-prompt">$</span> wsc search "ureq rust http client" --limit 3</div>
+              <div class="term-line term-dim">searxng 127.0.0.1:8888 200 / 7 rows / 0.6 s</div>
+              <div class="term-line term-row"><span class="n">1.</span><span>Unsafe at Any Speed: Tradeoffs and values in the Rust ecosystem <span class="term-dim">- https://bitbashing.io/rust-http.html</span> <span class="term-tag">[rawweb]</span></span></div>
+              <div class="term-line term-row"><span class="n">2.</span><span>GitHub - seanmonstar/reqwest: An easy and powerful Rust HTTP Client <span class="term-dim">- https://github.com/seanmonstar/reqwest</span> <span class="term-tag">[mwmbl]</span></span></div>
+              <div class="term-line term-row"><span class="n">3.</span><span>Dragons' Den - Wikipedia <span class="term-dim">- https://en.wikipedia.org/wiki/Dragons%27_Den</span> <span class="term-tag">[bing]</span></span></div>
+              <div class="term-line term-ok">3 rows / 3 engines / 0 keys / $0.00</div>
+              <div class="term-line"><span class="term-prompt">$</span> wsc --self-test</div>
+              <div class="term-line term-ok">72 checks OK / offline</div>
+            </div>
+            <div class="stage-meta" aria-label="Session facts">
+              <div><span>Engines</span><b>searxng / rawweb / mwmbl / bing</b></div>
+              <div><span>Pipeline</span><b>short / 0 clones / hybrid v2</b></div>
+              <div><span>Writes</span><b>pacing stamp, hashed cache</b></div>
+              <div><span>Cost</span><b>$0.00 / 0 keys / 0 logs</b></div>
+            </div>
+            <div class="stage-status">
+              <span><span class="status-led" aria-hidden="true"></span>searxng 127.0.0.1:8888</span>
+              <span class="status-sep" aria-hidden="true">/</span>
+              <span>3 rows</span>
+              <span class="status-sep" aria-hidden="true">/</span>
+              <span>0.6 s</span>
+              <span class="status-right">$0.00 / 0 keys</span>
+            </div>
+          </div>
+        </div>
+        <div class="fig-foot">
+          <span>Recorded row shape, replayed in place. No network, no tracking.</span>
+          <span class="mono">$0.00 / 0 keys</span>
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <!-- 02 PIPELINE -->
+  <section class="section" id="pipeline">
+    <div class="shell">
+      <header class="sec-head">
+        <p class="sec-no">02</p>
+        <div class="sec-titles">
+          <p class="eyebrow">Retrieval pipeline</p>
+          <h2 class="h2">Five gates between a sentence and a row.</h2>
+          <p class="lede">The band decides how the question is read, the dispatcher decides who answers, and the last two gates decide what survives. Pick a scenario: the stages light in order, the rules that fired are listed with their effect, and the panel below shows the row shape the tool prints.</p>
+        </div>
+        <p class="sec-kicker">FIG 02<br><span>Interactive</span></p>
+      </header>
+
+      <figure class="fig" id="fig02">
+        <div class="fig-head">
+          <span class="fig-no">FIG 02</span>
+          <span class="fig-title">Architecture and retrieval</span>
+          <span class="fig-tag">click a scenario</span>
+        </div>
+        <div class="fig-grid">
+          <div class="pipe" id="pipe">
+            <div class="pipe-node" data-node="0">
+              <span class="node-no">01</span>
+              <span class="node-name">Query</span>
+              <span class="node-detail">one sentence, no key</span>
+            </div>
+            <div class="pipe-node" data-node="1">
+              <span class="node-no">02</span>
+              <span class="node-name">Question band</span>
+              <span class="node-detail">short / med / long</span>
+            </div>
+            <div class="pipe-node" data-node="2">
+              <span class="node-no">03</span>
+              <span class="node-name">SearXNG + 19 APIs</span>
+              <span class="node-detail">parallel dispatch</span>
+            </div>
+            <div class="pipe-node" data-node="3">
+              <span class="node-no">04</span>
+              <span class="node-name">Clone collapse v2</span>
+              <span class="node-detail">versions and DOIs</span>
+            </div>
+            <div class="pipe-node" data-node="4">
+              <span class="node-no">05</span>
+              <span class="node-name">Hybrid rank</span>
+              <span class="node-detail">one ranked draw</span>
+            </div>
+          </div>
+          <div class="scenario-bar" id="scenario-bar" role="group" aria-label="Pipeline scenarios"></div>
+
+          <div class="pipe-body">
+            <div class="rules-panel">
+              <p class="panel-label">Rules fired <span class="panel-count" id="rule-count"></span></p>
+              <ul class="rule-list" id="rule-list"></ul>
+              <p class="panel-label">Dormant</p>
+              <ul class="rule-list is-dormant" id="rule-dormant"></ul>
+            </div>
+            <div class="out-panel" aria-label="Example wsc output">
+              <div class="out-head">
+                <span class="out-cmd"><span class="prompt">$</span> <span id="scenario-cmd">wsc search "tokio select biased" --limit 5</span></span>
+                <span class="out-chip">Replay</span>
+              </div>
+              <ol class="out-rows" id="scenario-rows"></ol>
+              <div class="out-foot" id="scenario-foot"></div>
+            </div>
+          </div>
+          <p class="sr-only" id="scenario-status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="fig-foot">
+          <span>Replay fixture: rule firing follows the 0.6 dispatch, timings are illustrative.</span>
+          <span>No request leaves this page</span>
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <!-- 03 BENCHMARKS -->
+  <section class="section" id="benchmarks">
+    <div class="shell">
+      <header class="sec-head">
+        <p class="sec-no">03</p>
+        <div class="sec-titles">
+          <p class="eyebrow">Measurement</p>
+          <h2 class="h2">The ledger, including what got worse.</h2>
+          <p class="lede">Blind public splits, one <code>raw-searxng</code> baseline, one residential IP. FIG 03 keeps 0.5.0 beside 0.6.0 and raw SearXNG, so a regression cannot hide behind a headline number.</p>
+        </div>
+        <p class="sec-kicker">FIG 03<br><span>Interactive</span></p>
+      </header>
+
+      <figure class="fig" id="fig03">
+        <div class="fig-head">
+          <span class="fig-no">FIG 03</span>
+          <span class="fig-title">Benchmark ledger</span>
+          <span class="fig-tag" id="data-stamp">data / benchmarks.json</span>
+        </div>
+
+        <div class="bench">
+          <div class="tabs" role="tablist" aria-label="Benchmark views">
+            <button class="tab is-on" id="tab-blind" type="button" role="tab" aria-selected="true" aria-controls="panel-blind" tabindex="0">Blind retrieval</button>
+            <button class="tab" id="tab-factual" type="button" role="tab" aria-selected="false" aria-controls="panel-factual" tabindex="-1">Factual and dev docs</button>
+            <button class="tab" id="tab-noise" type="button" role="tab" aria-selected="false" aria-controls="panel-noise" tabindex="-1">Noise and cost</button>
+            <button class="tab" id="tab-method" type="button" role="tab" aria-selected="false" aria-controls="panel-method" tabindex="-1">Methodology</button>
+          </div>
+
+          <div class="tabpanel" id="panel-blind" role="tabpanel" aria-labelledby="tab-blind">
+            <div class="charts" id="charts-blind">
+              <noscript><p class="offline-note">Charts need JavaScript. The raw numbers are in <a href="data/benchmarks.json">data/benchmarks.json</a>.</p></noscript>
+            </div>
+          </div>
+
+          <div class="tabpanel" id="panel-factual" role="tabpanel" aria-labelledby="tab-factual" hidden>
+            <div class="charts" id="charts-factual"></div>
+            <div id="plate-internal"></div>
+            <div id="table-obcode"></div>
+          </div>
+
+          <div class="tabpanel" id="panel-noise" role="tabpanel" aria-labelledby="tab-noise" hidden>
+            <div class="charts" id="charts-noise"></div>
+            <div id="cost-block"></div>
+          </div>
+
+          <div class="tabpanel" id="panel-method" role="tabpanel" aria-labelledby="tab-method" hidden>
+            <div class="method">
+              <div class="method-prose">
+                <h3 class="h3">What the numbers mean</h3>
+                <ul class="strict-list" id="strict-list"></ul>
+                <h3 class="h3">What this is not</h3>
+                <p>Not an LLM answer benchmark, and not a commercial API comparison. The SaaS figures in the Noise and cost tab come from another board with an LLM extractor and a judge, so they are context, not a head-to-head. The harness is also one machine on one day: a scraper that degrades on a residential IP will move every number here.</p>
+              </div>
+              <div class="method-side">
+                <div id="method-table"></div>
+                <div class="cmd-block">
+                  <div class="cmd-head"><span>Reproduce</span><button class="copy-btn" type="button" data-copy-target="method-cmd">Copy</button></div>
+                  <pre class="cmd" id="method-cmd"></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="fig-foot">
+          <span id="bench-source-note">Strict snippet matching. No LLM judge, no answer synthesis, no paid key in the loop.</span>
+          <span class="mono">$0.00 / 1k</span>
+        </div>
+      </figure>
+
+      <div class="moves-wrap">
+        <p class="panel-label">What moved in 0.6.0</p>
+        <ul class="moves" id="moves"></ul>
+        <p class="moves-note">Computed from <a href="data/benchmarks.json">docs/data/benchmarks.json</a>. Edit that file and every card, chart and table on this page follows.</p>
+      </div>
+
+      <figure class="fig fig-stars" id="fig04">
+        <div class="fig-head">
+          <span class="fig-no">FIG 04</span>
+          <span class="fig-title">GitHub star history</span>
+          <a class="fig-link" href="https://github.com/FurBlood344324/webscour">repository</a>
+        </div>
+        <div class="fig-grid">
+          <div class="star-plate">
+            <img class="star-img" id="star-img" src="https://api.star-history.com/svg?repos=FurBlood344324/webscour&amp;type=Date" data-light="https://api.star-history.com/svg?repos=FurBlood344324/webscour&amp;type=Date" data-dark="https://api.star-history.com/svg?repos=FurBlood344324/webscour&amp;type=Date&amp;theme=dark" alt="Star history chart for FurBlood344324/webscour" loading="lazy">
+            <p class="star-fallback">The chart is served by star-history.com and did not load. <a href="https://github.com/FurBlood344324/webscour">Open the repository</a>.</p>
+          </div>
+        </div>
+        <div class="fig-foot">
+          <span>Rendered by star-history.com, embedded, not copied. No cookies are set for it.</span>
+          <a class="fig-link" href="https://api.star-history.com/svg?repos=FurBlood344324/webscour&amp;type=Date">SVG source</a>
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <!-- 04 SOURCES -->
+  <section class="section" id="sources">
+    <div class="shell">
+      <header class="sec-head">
+        <p class="sec-no">04</p>
+        <div class="sec-titles">
+          <p class="eyebrow">Source catalog</p>
+          <h2 class="h2">Twenty-seven names, one flag.</h2>
+          <p class="lede">A source is a parser and one request in the same place: no plugin, no registration, no key. Copy an example, run it, and every row names the engine that produced it.</p>
+        </div>
+        <p class="sec-kicker">TAB 01<br><span>Filterable</span></p>
+      </header>
+
+      <div class="catalog-plate">
+        <div class="catalog-head">
+          <div class="pills" id="catalog-pills" role="group" aria-label="Filter sources by group"></div>
+          <p class="catalog-count" id="catalog-count">27 names</p>
+        </div>
+        <div class="table-scroll">
+          <table class="catalog">
+            <caption class="sr-only">Sources accepted by wsc search --source</caption>
+            <thead>
+              <tr>
+                <th scope="col">Flag</th>
+                <th scope="col">Service</th>
+                <th scope="col">Group</th>
+                <th scope="col">Example, click to copy</th>
+              </tr>
+            </thead>
+            <tbody id="catalog-body"></tbody>
+          </table>
+        </div>
+        <p class="catalog-note">27 accepted names: 21 concrete sources, five fusion or feed modes (<code>web</code>, <code>research</code>, <code>code</code>, <code>discourse:</code>, <code>rss:</code>) and one alias, <code>arxiv-api</code> for <code>arxiv</code>. <code>--category</code> applies to <code>--source web</code> only, because a scraper cannot be asked for a category.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 INSTALL -->
+  <section class="section" id="install">
+    <div class="shell">
+      <header class="sec-head">
+        <p class="sec-no">05</p>
+        <div class="sec-titles">
+          <p class="eyebrow">Specification sheet</p>
+          <h2 class="h2">Install once, let the agent call it.</h2>
+          <p class="lede">One binary, no service to keep alive. The sheet below is the whole integration surface: install, exit codes, the privacy boundary, and the three ways to call it.</p>
+        </div>
+        <p class="sec-kicker">Sheet<br><span>1 of 1</span></p>
+      </header>
+
+      <div class="spec">
+        <section class="spec-cell">
+          <p class="spec-no">01 / Install</p>
+          <h3 class="h3">Cargo first, AUR staged.</h3>
+          <div class="cmd-block">
+            <div class="cmd-head"><span>Shell</span><button class="copy-btn" type="button" data-copy="cargo install webscour">Copy</button></div>
+            <pre class="cmd">cargo install webscour
+wsc --version
+wsc --self-test</pre>
+          </div>
+          <ul class="spec-list">
+            <li><span>Crate</span><code>webscour</code>, binary <code>wsc</code></li>
+            <li><span>Toolchain</span>Rust 1.75 or newer</li>
+            <li><span>Dependencies</span>4 crates, no system binary</li>
+            <li><span>AUR</span>PKGBUILD in <code>packaging/aur/</code>, builds the published crate, not submitted yet</li>
+            <li><span>SearXNG</span>optional, loopback <code>127.0.0.1:8888</code> or <code>WEBSEARCH_SEARXNG</code></li>
+          </ul>
+        </section>
+
+        <section class="spec-cell">
+          <p class="spec-no">02 / Exit codes and privacy</p>
+          <h3 class="h3">The answer is stdout. Failures are not.</h3>
+          <table class="codes">
+            <tbody>
+              <tr><th scope="row"><code>0</code></th><td>the question was answered</td></tr>
+              <tr><th scope="row"><code>1</code></th><td>no verb: usage text, on stdout</td></tr>
+              <tr><th scope="row"><code>2</code></th><td>usage error or no answer</td></tr>
+            </tbody>
+          </table>
+          <ul class="spec-list">
+            <li><span>Keys</span>0, no account, no cookie</li>
+            <li><span>Telemetry</span>0, no log file</li>
+            <li><span>Writes</span>one pacing stamp and 20-minute cache files</li>
+            <li><span>Cache names</span>FNV-1a hashed, no query text in filenames or JSON</li>
+            <li><span>Opt out</span><code>--no-cache</code> or <code>WSC_NO_CACHE=1</code></li>
+          </ul>
+          <p class="spec-note">This is not anonymity. Your IP talks to whichever upstream engine answers, and a local proxy does not change that. Send generic technical terms; keep private context out of a query.</p>
+        </section>
+
+        <section class="spec-cell">
+          <p class="spec-no">03 / Agent integration</p>
+          <h3 class="h3">A plain executable is the interface.</h3>
+          <div class="cmd-block">
+            <div class="cmd-head"><span>Bash and JSON</span><button class="copy-btn" type="button" data-copy-target="agent-cmd">Copy</button></div>
+            <pre class="cmd" id="agent-cmd">wsc search "tokio select biased" --limit 5
+wsc search "lwn.net" --source github --json \
+  | jq '.[].url'
+wsc search "cubic congestion control" \
+  --source rfc --json</pre>
+          </div>
+          <ul class="spec-list">
+            <li><span>MCP</span>none needed: the agent runs the binary, no server to start or authenticate</li>
+            <li><span>JSON</span>array of objects, <code>indent=1</code>, keys in insertion order</li>
+            <li><span>Rows</span><code>title</code>, <code>url</code>, <code>snippet</code>, <code>engines</code>, <code>published</code></li>
+            <li><span>Limit</span>clamped to 1..30, default 8</li>
+            <li><span>Stderr</span>carries failures only</li>
+          </ul>
+          <p class="spec-note">Agent guidance in the repository's README: one query in, numbered rows out, and open the URL before relying on a claim.</p>
+        </section>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="shell footer-grid">
+    <div class="footer-brand">
+      <img class="footer-mark mark-light" src="assets/mark-light.svg" alt="" width="36" height="36" loading="lazy">
+      <img class="footer-mark mark-dark" src="assets/mark-dark.svg" alt="" width="36" height="36" loading="lazy">
+      <div>
+        <p class="footer-name">webscour</p>
+        <p class="footer-meta">MIT / Rust / Linux<br>Specimen 0.6, 2026</p>
+      </div>
+    </div>
+    <nav class="footer-nav" aria-label="Footer">
+      <a href="https://github.com/FurBlood344324/webscour">Repository</a>
+      <a href="https://crates.io/crates/webscour">crates.io</a>
+      <a href="https://github.com/FurBlood344324/webscour/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/FurBlood344324/webscour/tree/main/benchmarks">Benchmarks</a>
+      <a href="https://github.com/FurBlood344324/webscour/blob/main/LICENSE">License</a>
+    </nav>
+    <div class="footer-colophon">
+      <p>No cookies, no analytics, no fonts beyond one Google Fonts request. The star chart is the only third-party embed.</p>
+      <p class="mono">Set in Newsreader, IBM Plex Sans and IBM Plex Mono.</p>
+    </div>
+  </div>
+  <div class="shell footer-strip">
+    <span>webscour / specimen 0.6</span>
+    <span>One query in, numbered rows out.</span>
+    <span>$0.00 / 0 keys</span>
+  </div>
+</footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<noscript><p class="noscript-note">This page uses JavaScript for the stage replay, the pipeline scenarios, the charts and the source filter. The numbers are readable without it in <a href="data/benchmarks.json">data/benchmarks.json</a>.</p></noscript>
+<script type="application/json" id="bench-fallback">{"readme":{"purpose":"Single source of truth for every chart, ledger table and hero KPI on this site.","update":["Edit suites/{id}/values/{series}/{metric}. Nothing else needs to change.","Series ids are raw, v05 and v06. Add a series entry and it appears in legends and tables.","Hero cards read simpleqa.url10, frames.url5, internal.hit3 and the bare/cost fields of simpleqa.","Run python3 -m json.tool data/benchmarks.json before committing."],"nulls":"null means not measured for that series. Charts print n/r and draw no bar."},"schema":1,"generated":"2026-12-10","currency":"USD","series":[{"id":"raw","label":"raw SearXNG","short":"RAW","status":"baseline","note":"SearXNG JSON, concatenated without post-processing"},{"id":"v05","label":"wsc 0.5.0","short":"0.5.0","status":"released","released":"2026-12-09"},{"id":"v06","label":"wsc 0.6.0","short":"0.6.0","status":"released","released":"2026-12-10","note":"Three-band natural-question IR (Short/Medium/Long), diacritic folding, SERP hygiene"}],"suites":{"simpleqa":{"name":"SimpleQA Verified","dataset":"google/simpleqa-verified","split":"held-out, n=100","group":"blind","protocol":"Blind held-out split. URL@k is a canonicalized exact match against the gold source URLs. No LLM extractor, no judge.","metrics":[{"id":"url1","label":"URL@1","unit":"%","max":100,"better":"higher"},{"id":"url5","label":"URL@5","unit":"%","max":100,"better":"higher"},{"id":"url10","label":"URL@10","unit":"%","max":100,"better":"higher"},{"id":"recall10","label":"Recall@10","unit":"%","max":100,"better":"higher"}],"values":{"raw":{"url1":46.0,"url5":73.0,"url10":79.0,"recall10":39.42,"bare":0.8,"foreign":0.6,"p50_ms":5002.8,"cost_per_1k":0.0},"v05":{"url1":23.0,"url5":62.0,"url10":75.0,"recall10":37.83,"bare":0.0,"foreign":0.0,"p50_ms":5080.8,"cost_per_1k":0.0},"v06":{"url1":57.0,"url5":80.0,"url10":84.0,"recall10":40.83,"bare":0.0,"foreign":0.0,"p50_ms":5107.4,"cost_per_1k":0.0}}},"frames":{"name":"FRAMES","dataset":"google/frames-benchmark","split":"held-out, n=100","group":"blind","protocol":"Blind held-out split of multi-hop questions with Wikipedia gold URLs. URL@k is exact match on the canonical wiki link.","metrics":[{"id":"url1","label":"URL@1","unit":"%","max":100,"better":"higher"},{"id":"url5","label":"URL@5","unit":"%","max":100,"better":"higher"},{"id":"url10","label":"URL@10","unit":"%","max":100,"better":"higher"},{"id":"recall10","label":"Recall@10","unit":"%","max":100,"better":"higher"}],"values":{"raw":{"url1":41.0,"url5":59.0,"url10":69.0,"recall10":30.33,"bare":0.7,"foreign":0.2,"p50_ms":5002.9,"cost_per_1k":0.0},"v05":{"url1":5.0,"url5":24.0,"url10":42.0,"recall10":16.07,"bare":0.0,"foreign":0.0,"p50_ms":5349.1,"cost_per_1k":0.0},"v06":{"url1":40.0,"url5":66.0,"url10":73.0,"recall10":30.62,"bare":0.0,"foreign":0.0,"p50_ms":5101.1,"cost_per_1k":0.0}}},"obnews":{"name":"OB-Company-News","dataset":"openbenchmarks/OB-Company-News","split":"public, n=100","group":"factual","protocol":"Public split of recent company-event questions. AR@k is a strict normalized substring match of the gold answer in title plus snippet, without an LLM synthesizer.","metrics":[{"id":"ar1","label":"AR@1","unit":"%","max":100,"better":"higher"},{"id":"ar5","label":"AR@5","unit":"%","max":100,"better":"higher"},{"id":"ar10","label":"AR@10","unit":"%","max":100,"better":"higher"}],"values":{"raw":{"ar1":33.0,"ar5":78.0,"ar10":90.0,"bare":2.8,"foreign":0.1,"p50_ms":2330.7,"cost_per_1k":0.0},"v05":{"ar1":55.0,"ar5":78.0,"ar10":89.0,"bare":0.0,"foreign":0.0,"p50_ms":2362.4,"cost_per_1k":0.0},"v06":{"ar1":47.0,"ar5":80.0,"ar10":92.0,"bare":0.0,"foreign":0.0,"p50_ms":3714.2,"cost_per_1k":0.0}}},"internal":{"name":"Internal v1 dev docs","dataset":"own suite","split":"n=40 labelled queries","group":"factual","protocol":"Own dev-docs suite, run at release time, not a public benchmark. Hit@3 means the answering document is in the first three rows. 0.5.0 row was measured on the v0.5 release candidate; raw SearXNG has no row here.","metrics":[{"id":"hit3","label":"Hit@3","unit":"%","max":100,"better":"higher"},{"id":"rank1","label":"Rank 1","unit":"%","max":100,"better":"higher"}],"values":{"raw":{"hit3":null,"rank1":null},"v05":{"hit3":77.5,"rank1":65.0,"bare":0.0,"foreign":0.0,"p50_ms":1280.0,"cost_per_1k":0.0},"v06":{"hit3":80.0,"rank1":70.0,"bare":0.0,"foreign":0.0,"p50_ms":1070.0,"cost_per_1k":0.0}}},"obcode":{"name":"OB-Code-WebSearch","dataset":"openbenchmarks/OB-Code-WebSearch","split":"public, n=30","group":"factual","protocol":"One mechanical query from the first sentence of each enterprise API ticket. OpenBenchmarks runs the same tickets as a 32-turn coding agent, so this is a single-shot retrieval baseline, not a comparison with its board.","metrics":[{"id":"url5","label":"URL@5","unit":"%","max":100,"better":"higher"},{"id":"url10","label":"URL@10","unit":"%","max":100,"better":"higher"}],"values":{"raw":{"url5":3.33,"url10":3.33,"bare":4.33,"foreign":0.33,"p50_ms":2555.3,"cost_per_1k":0.0},"v05":{"url5":6.67,"url10":6.67,"bare":0.0,"foreign":0.0,"p50_ms":3646.8,"cost_per_1k":0.0},"v06":{"url5":0.0,"url10":3.33,"bare":0.33,"foreign":0.0,"p50_ms":5109.5,"cost_per_1k":0.0}}}},"commercial":{"source":"OpenBenchmarks OB-Company-News board, 300 questions","protocol":"LLM answer extractor plus judge over ten results. Different measurement from the strict AR@k and URL@k rows above, so the numbers are shown as context only. Firecrawl /v2/search bills 2 credits per 10 results ($2.50 / 1k credits on Standard).","range":{"ar1_min":59.0,"ar1_max":98.0,"ar5_min":89.0,"ar5_max":100.0,"usd_per_1k_min":1.0,"usd_per_1k_max":10.0},"rows":[{"name":"Firecrawl Cloud (/v2/search)","ar1":69.7,"ar5":89.0,"usd_per_1k":5.0},{"name":"Brave web search","ar1":83.0,"ar5":95.0,"usd_per_1k":5.0},{"name":"Exa fast","ar1":97.3,"ar5":100.0,"usd_per_1k":7.0}]},"methodology":{"harness":"benchmarks/run_public_bench.py","seed":20261209,"run_rule":"Cold runs with --no-cache, --limit 10 and --pace 1.1 on a single residential IP over a local SearXNG (commit 41017942).","strictness":["AR@k is a strict word-boundary match of the normalized gold answer in the first k rows, so it is a lower bound next to an LLM-synthesized end-to-end score.","URL@k is exact after canonicalization, not a semantic match; a mirror or a redirect target counts as a miss.","Held-out questions were not inspected while the ranking rules were changed.","Bare% counts returned homepages; Foreign% counts non-Latin script drift on English queries."],"commands":["git clone https://github.com/FurBlood344324/webscour","cd webscour","pip install datasets","python3 benchmarks/prepare_splits.py","python3 benchmarks/run_public_bench.py \\","  --split benchmarks/splits/simpleqa-verified-heldout.jsonl \\","  --backend wsc --pace 1.1 --out /tmp/simpleqa-wsc.json","sha256sum benchmarks/splits/simpleqa-verified-heldout.jsonl"]}}</script>
+<script src="app.js" defer></script>
+</body>
+</html>

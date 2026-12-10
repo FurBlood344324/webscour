@@ -1,0 +1,385 @@
+{
+  "readme": {
+    "purpose": "Single source of truth for every chart, ledger table and hero KPI on this site.",
+    "update": [
+      "Edit suites/{id}/values/{series}/{metric}. Nothing else needs to change.",
+      "Series ids are raw, v05 and v06. Add a series entry and it appears in legends and tables.",
+      "Hero cards read simpleqa.url10, frames.url5, internal.hit3 and the bare/cost fields of simpleqa.",
+      "Run python3 -m json.tool data/benchmarks.json before committing."
+    ],
+    "nulls": "null means not measured for that series. Charts print n/r and draw no bar."
+  },
+  "schema": 1,
+  "generated": "2026-12-10",
+  "currency": "USD",
+  "series": [
+    {
+      "id": "raw",
+      "label": "raw SearXNG",
+      "short": "RAW",
+      "status": "baseline",
+      "note": "SearXNG JSON, concatenated without post-processing"
+    },
+    {
+      "id": "v05",
+      "label": "wsc 0.5.0",
+      "short": "0.5.0",
+      "status": "released",
+      "released": "2026-12-09"
+    },
+    {
+      "id": "v06",
+      "label": "wsc 0.6.0",
+      "short": "0.6.0",
+      "status": "released",
+      "released": "2026-12-10",
+      "note": "Three-band natural-question IR (Short/Medium/Long), diacritic folding, SERP hygiene"
+    }
+  ],
+  "suites": {
+    "simpleqa": {
+      "name": "SimpleQA Verified",
+      "dataset": "google/simpleqa-verified",
+      "split": "held-out, n=100",
+      "group": "blind",
+      "protocol": "Blind held-out split. URL@k is a canonicalized exact match against the gold source URLs. No LLM extractor, no judge.",
+      "metrics": [
+        {
+          "id": "url1",
+          "label": "URL@1",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        },
+        {
+          "id": "url5",
+          "label": "URL@5",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        },
+        {
+          "id": "url10",
+          "label": "URL@10",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        },
+        {
+          "id": "recall10",
+          "label": "Recall@10",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        }
+      ],
+      "values": {
+        "raw": {
+          "url1": 46.0,
+          "url5": 73.0,
+          "url10": 79.0,
+          "recall10": 39.42,
+          "bare": 0.8,
+          "foreign": 0.6,
+          "p50_ms": 5002.8,
+          "cost_per_1k": 0.0
+        },
+        "v05": {
+          "url1": 23.0,
+          "url5": 62.0,
+          "url10": 75.0,
+          "recall10": 37.83,
+          "bare": 0.0,
+          "foreign": 0.0,
+          "p50_ms": 5080.8,
+          "cost_per_1k": 0.0
+        },
+        "v06": {
+          "url1": 57.0,
+          "url5": 80.0,
+          "url10": 84.0,
+          "recall10": 40.83,
+          "bare": 0.0,
+          "foreign": 0.0,
+          "p50_ms": 5107.4,
+          "cost_per_1k": 0.0
+        }
+      }
+    },
+    "frames": {
+      "name": "FRAMES",
+      "dataset": "google/frames-benchmark",
+      "split": "held-out, n=100",
+      "group": "blind",
+      "protocol": "Blind held-out split of multi-hop questions with Wikipedia gold URLs. URL@k is exact match on the canonical wiki link.",
+      "metrics": [
+        {
+          "id": "url1",
+          "label": "URL@1",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        },
+        {
+          "id": "url5",
+          "label": "URL@5",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        },
+        {
+          "id": "url10",
+          "label": "URL@10",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        },
+        {
+          "id": "recall10",
+          "label": "Recall@10",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        }
+      ],
+      "values": {
+        "raw": {
+          "url1": 41.0,
+          "url5": 59.0,
+          "url10": 69.0,
+          "recall10": 30.33,
+          "bare": 0.7,
+          "foreign": 0.2,
+          "p50_ms": 5002.9,
+          "cost_per_1k": 0.0
+        },
+        "v05": {
+          "url1": 5.0,
+          "url5": 24.0,
+          "url10": 42.0,
+          "recall10": 16.07,
+          "bare": 0.0,
+          "foreign": 0.0,
+          "p50_ms": 5349.1,
+          "cost_per_1k": 0.0
+        },
+        "v06": {
+          "url1": 40.0,
+          "url5": 66.0,
+          "url10": 73.0,
+          "recall10": 30.62,
+          "bare": 0.0,
+          "foreign": 0.0,
+          "p50_ms": 5101.1,
+          "cost_per_1k": 0.0
+        }
+      }
+    },
+    "obnews": {
+      "name": "OB-Company-News",
+      "dataset": "openbenchmarks/OB-Company-News",
+      "split": "public, n=100",
+      "group": "factual",
+      "protocol": "Public split of recent company-event questions. AR@k is a strict normalized substring match of the gold answer in title plus snippet, without an LLM synthesizer.",
+      "metrics": [
+        {
+          "id": "ar1",
+          "label": "AR@1",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        },
+        {
+          "id": "ar5",
+          "label": "AR@5",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        },
+        {
+          "id": "ar10",
+          "label": "AR@10",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        }
+      ],
+      "values": {
+        "raw": {
+          "ar1": 33.0,
+          "ar5": 78.0,
+          "ar10": 90.0,
+          "bare": 2.8,
+          "foreign": 0.1,
+          "p50_ms": 2330.7,
+          "cost_per_1k": 0.0
+        },
+        "v05": {
+          "ar1": 55.0,
+          "ar5": 78.0,
+          "ar10": 89.0,
+          "bare": 0.0,
+          "foreign": 0.0,
+          "p50_ms": 2362.4,
+          "cost_per_1k": 0.0
+        },
+        "v06": {
+          "ar1": 47.0,
+          "ar5": 80.0,
+          "ar10": 92.0,
+          "bare": 0.0,
+          "foreign": 0.0,
+          "p50_ms": 3714.2,
+          "cost_per_1k": 0.0
+        }
+      }
+    },
+    "internal": {
+      "name": "Internal v1 dev docs",
+      "dataset": "own suite",
+      "split": "n=40 labelled queries",
+      "group": "factual",
+      "protocol": "Own dev-docs suite, run at release time, not a public benchmark. Hit@3 means the answering document is in the first three rows. 0.5.0 row was measured on the v0.5 release candidate; raw SearXNG has no row here.",
+      "metrics": [
+        {
+          "id": "hit3",
+          "label": "Hit@3",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        },
+        {
+          "id": "rank1",
+          "label": "Rank 1",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        }
+      ],
+      "values": {
+        "raw": {
+          "hit3": null,
+          "rank1": null
+        },
+        "v05": {
+          "hit3": 77.5,
+          "rank1": 65.0,
+          "bare": 0.0,
+          "foreign": 0.0,
+          "p50_ms": 1280.0,
+          "cost_per_1k": 0.0
+        },
+        "v06": {
+          "hit3": 80.0,
+          "rank1": 70.0,
+          "bare": 0.0,
+          "foreign": 0.0,
+          "p50_ms": 1070.0,
+          "cost_per_1k": 0.0
+        }
+      }
+    },
+    "obcode": {
+      "name": "OB-Code-WebSearch",
+      "dataset": "openbenchmarks/OB-Code-WebSearch",
+      "split": "public, n=30",
+      "group": "factual",
+      "protocol": "One mechanical query from the first sentence of each enterprise API ticket. OpenBenchmarks runs the same tickets as a 32-turn coding agent, so this is a single-shot retrieval baseline, not a comparison with its board.",
+      "metrics": [
+        {
+          "id": "url5",
+          "label": "URL@5",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        },
+        {
+          "id": "url10",
+          "label": "URL@10",
+          "unit": "%",
+          "max": 100,
+          "better": "higher"
+        }
+      ],
+      "values": {
+        "raw": {
+          "url5": 3.33,
+          "url10": 3.33,
+          "bare": 4.33,
+          "foreign": 0.33,
+          "p50_ms": 2555.3,
+          "cost_per_1k": 0.0
+        },
+        "v05": {
+          "url5": 6.67,
+          "url10": 6.67,
+          "bare": 0.0,
+          "foreign": 0.0,
+          "p50_ms": 3646.8,
+          "cost_per_1k": 0.0
+        },
+        "v06": {
+          "url5": 0.0,
+          "url10": 3.33,
+          "bare": 0.33,
+          "foreign": 0.0,
+          "p50_ms": 5109.5,
+          "cost_per_1k": 0.0
+        }
+      }
+    }
+  },
+  "commercial": {
+    "source": "OpenBenchmarks OB-Company-News board, 300 questions",
+    "protocol": "LLM answer extractor plus judge over ten results. Different measurement from the strict AR@k and URL@k rows above, so the numbers are shown as context only. Firecrawl /v2/search bills 2 credits per 10 results ($2.50 / 1k credits on Standard).",
+    "range": {
+      "ar1_min": 59.0,
+      "ar1_max": 98.0,
+      "ar5_min": 89.0,
+      "ar5_max": 100.0,
+      "usd_per_1k_min": 1.0,
+      "usd_per_1k_max": 10.0
+    },
+    "rows": [
+      {
+        "name": "Firecrawl Cloud (/v2/search)",
+        "ar1": 69.7,
+        "ar5": 89.0,
+        "usd_per_1k": 5.0
+      },
+      {
+        "name": "Brave web search",
+        "ar1": 83.0,
+        "ar5": 95.0,
+        "usd_per_1k": 5.0
+      },
+      {
+        "name": "Exa fast",
+        "ar1": 97.3,
+        "ar5": 100.0,
+        "usd_per_1k": 7.0
+      }
+    ]
+  },
+  "methodology": {
+    "harness": "benchmarks/run_public_bench.py",
+    "seed": 20261209,
+    "run_rule": "Cold runs with --no-cache, --limit 10 and --pace 1.1 on a single residential IP over a local SearXNG (commit 41017942).",
+    "strictness": [
+      "AR@k is a strict word-boundary match of the normalized gold answer in the first k rows, so it is a lower bound next to an LLM-synthesized end-to-end score.",
+      "URL@k is exact after canonicalization, not a semantic match; a mirror or a redirect target counts as a miss.",
+      "Held-out questions were not inspected while the ranking rules were changed.",
+      "Bare% counts returned homepages; Foreign% counts non-Latin script drift on English queries."
+    ],
+    "commands": [
+      "git clone https://github.com/FurBlood344324/webscour",
+      "cd webscour",
+      "pip install datasets",
+      "python3 benchmarks/prepare_splits.py",
+      "python3 benchmarks/run_public_bench.py \\",
+      "  --split benchmarks/splits/simpleqa-verified-heldout.jsonl \\",
+      "  --backend wsc --pace 1.1 --out /tmp/simpleqa-wsc.json",
+      "sha256sum benchmarks/splits/simpleqa-verified-heldout.jsonl"
+    ]
+  }
+}
