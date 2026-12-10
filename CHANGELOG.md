@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.0 - 2026-12-10
+
+General natural-language IR ranking (`QuestionBand::Short | Medium | Long`), Latin diacritic folding, SERP-echo demotion, blind public retrieval benchmarks, benchmark chart generator, and the GitHub Pages documentation site, over the same four direct dependencies and output contract.
+
+### Added
+
+- `QuestionBand::{Short, Medium, Long}` in `rust/src/util.rs`: keeps short/keyword queries identical to `0.5.0`, while applying calibrated saturation caps (`4/3` for medium 5-7 content-term questions, `2/2` for long 8+ content-term questions), upstream SearXNG consensus rank priors, snippet-aware `on_topic` filtering, and multi-hop host diversity (`4` per host on long questions).
+- Closed-class English stopword filter (`CONTENT_STOPWORDS`, `content_terms`) layered on top of unchanged `query_terms`, preventing function words from inflating verbose pages over concise entity/documentation pages.
+- `fold_latin_diacritics`: folds Latin diacritics and strips Unicode combining marks (handling Turkish uppercase `İ` and NFD-decomposed characters cleanly) inside `coverage`, `on_topic`, `related`, and `phrase_bonus`, while leaving `script_mismatch` raw.
+- `serp_echo_penalty` (`-4`): demotes mirrored `"Search results for ..."` / `"Results for ..."` SERP echo pages.
+- Public retrieval benchmark results (`benchmarks/results/v0.6.0-summary.json`), SVG/PNG chart renderer (`benchmarks/render_charts.py`), animated agent demo GIF renderer (`assets/render_demo_gif.py`), and the static GitHub Pages monograph (`docs/`).
+
+### Changed
+
+- `merge_bundle` (`--source research` and `--source code`) now routes through `util::rank_with(..., |_| 0)` so static source-array ordering never receives an artificial upstream rank prior.
+- `benchmarks/integrations/youdotcom_webscour_sampler.py` resolves `wsc` lazily at query time so registering `WebscourSampler` in CI without `wsc` on `PATH` does not fail at import time.
+- Blind held-out retrieval (`--no-cache`, `--limit 10`, `--pace 1.1`, `$0.00 / 1k`):
+  - `SimpleQA Verified` (100q held-out): `URL@1` `23.0% -> 57.0%` (`+11.0pp` vs `raw-searxng`), `URL@5` `62.0% -> 80.0%` (`+7.0pp`), `URL@10` `75.0% -> 84.0%`, `0.0%` bare/foreign.
+  - `FRAMES` (100q held-out): `URL@1` `5.0% -> 40.0%` (`8x`), `URL@5` `24.0% -> 66.0%` (`+7.0pp` vs `raw-searxng`), `URL@10` `42.0% -> 73.0%`, `0.0%` bare/foreign.
+  - `OB-Company-News` (100q public): `AR@1` `47.0%` (`+14.0pp` vs `raw-searxng`), `AR@5` `80.0%`, `AR@10` `92.0%`, `0.0%` bare/foreign.
+  - Offline checks grow to `215` Cargo tests and `72` compiled-in `--self-test` checks.
+
 ## 0.5.0 - 2026-12-09
 
 Clone collapse v2, coverage-gated multi-engine consensus, plain-English mirror demotion, `--source man` and `--source rfc`, and `--deep` multi-angle reciprocal rank fusion over the same four dependencies and output contract.

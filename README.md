@@ -8,7 +8,10 @@
 <p align="center">
   <b>webscour</b><br>
   A keyless web search CLI for agents.<br>
-  One query in, numbered rows out. No API key. No account. No log.
+  One query in, numbered rows out. No API key. No account. No log.<br>
+  <a href="https://furblood344324.github.io/webscour/">Website &amp; Interactive Benchmarks</a> &middot;
+  <a href="benchmarks/README.md">Reproducible Evals</a> &middot;
+  <a href="rust/README.md">CLI Reference</a>
 </p>
 
 <p align="center">
@@ -17,12 +20,55 @@
   <img src="https://img.shields.io/badge/rust-1.75%2B-black" alt="Rust 1.75+">
   <img src="https://img.shields.io/badge/platform-linux-black" alt="Linux">
   <img src="https://img.shields.io/badge/dependencies-4-black" alt="Four dependencies">
+  <img src="https://img.shields.io/badge/cost-%240.00%20%2F%201k-c4381c" alt="$0.00 per 1,000 queries">
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/agent-demo-dark.gif">
+    <img src="assets/agent-demo-light.gif" alt="Animated terminal recording of an agent running wsc search across web and RFC sources" width="840">
+  </picture>
 </p>
 
 `wsc` (the command the `webscour` crate installs) asks a local SearXNG first, falls back to the
 DuckDuckGo and Bing scrapers, and carries one free API for each kind of question: a package, a
 paper, a repository, a story, a feed. It is one binary, four crates deep, keyless, and it prints
 text sized for a terminal instead of raw HTML.
+
+## Benchmarks (`0.6.0`, cold `--no-cache`, `$0.00 / 1k`)
+
+Reproducible, LLM-free retrieval evals on frozen blind held-out splits (`seed = 20261209`,
+`--limit 10`, `--pace 1.1`, single residential IP over local SearXNG `41017942`). Full tables,
+scripts, SHA-256 split manifests, and published commercial API context (including Firecrawl Cloud,
+Brave, Exa, Tavily, and Perplexity) live in [`benchmarks/README.md`](benchmarks/README.md) and on
+the [interactive site](https://furblood344324.github.io/webscour/#benchmarks).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/retrieval-overview-dark.svg">
+    <img src="benchmarks/charts/retrieval-overview-light.svg" alt="webscour 0.6.0 retrieval quality across SimpleQA Verified, FRAMES, and OB-Company-News" width="860">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/noise-and-cost-dark.svg">
+    <img src="benchmarks/charts/noise-and-cost-light.svg" alt="webscour bare-root noise and cost per 1,000 queries vs commercial search APIs including Firecrawl Cloud" width="860">
+  </picture>
+</p>
+
+| Suite | Split | Metric | `raw-searxng` | `wsc 0.5.0` | **`wsc 0.6.0`** | Bare / Foreign | Cost / 1k |
+|---|---|---|---:|---:|---:|---:|---:|
+| `SimpleQA Verified` | blind held-out, n=100 | `URL@1 / URL@5 / URL@10` | 46.0 / 73.0 / 79.0% | 23.0 / 62.0 / 75.0% | **57.0 / 80.0 / 84.0%** | **0.0 / 0.0%** | **$0.00** |
+| `FRAMES` | blind held-out, n=100 | `URL@1 / URL@5 / URL@10` | 41.0 / 59.0 / 69.0% | 5.0 / 24.0 / 42.0% | **40.0 / 66.0 / 73.0%** | **0.0 / 0.0%** | **$0.00** |
+| `OB-Company-News` | public, n=100 | `AR@1 / AR@5 / AR@10` | 33.0 / 78.0 / 90.0% | 55.0 / 78.0 / 89.0% | **47.0 / 80.0 / 92.0%** | **0.0 / 0.0%** | **$0.00** |
+
+*Context:* On OpenBenchmarks' 300-question `OB-Company-News` board (different protocol: LLM
+extractor + judge over 10 results), Firecrawl Cloud (`POST /v2/search`) scores `69.7% AR@1` /
+`89.0% AR@5` (`91.7%` LLM accuracy) at `$5.00 / 1k` (`2 credits / 10 results` on Standard), Brave
+scores `83.0% AR@1` / `95.0% AR@5` at `$5.00 / 1k`, and Exa fast scores `97.3% AR@1` / `100.0% AR@5`
+at `$7.00 / 1k`. `wsc 0.6.0` reaches `92.0% AR@10` under stricter exact-substring matching with no
+LLM synthesizer and `$0.00` API spend.
 
 ## Install
 
@@ -38,13 +84,13 @@ CAPTCHA; for the meta-search results, run one on loopback at `127.0.0.1:8888` or
 `WEBSEARCH_SEARXNG` at the instance you have. No system binary is required: no render engine, no
 document converter, no package manager.
 
-`rust/README.md` has the flags, the source table and the behaviour in full.
+[`rust/README.md`](rust/README.md) has the flags, the source table and the behaviour in full.
 
 ## Check the install
 
 ```bash
 wsc --version
-wsc --self-test        # 63 offline checks, compiled into the binary
+wsc --self-test        # 72 offline checks, compiled into the binary
 ```
 
 `--self-test` parses the bundled fixtures with the same code the live path uses, so a built binary
@@ -63,7 +109,7 @@ wsc search "ureq rust http client" --limit 3
 
 ```
 1. Unsafe at Any Speed: Tradeoffs and values in the Rust ecosystem - https://bitbashing.io/rust-http.html  [rawweb]
-2. GitHub - Olilin1/reqwest: An easy and powerful Rust HTTP Client - https://github.com/Olilin1/reqwest  [mwmbl]
+2. GitHub - seanmonstar/reqwest: An easy and powerful Rust HTTP Client - https://github.com/seanmonstar/reqwest  [mwmbl]
 3. Dragons' Den - Wikipedia - https://en.wikipedia.org/wiki/Dragons%27_Den  [bing]
 ```
 
@@ -121,15 +167,16 @@ the cache completely.
 This is not anonymity. Your IP talks to whichever upstream engines are enabled; a local proxy does
 not change that. Send generic technical terms and keep private context out of a query.
 
-## How it differs from firecrawl, and from an MCP server
+## How it differs from Firecrawl Cloud, and from an MCP server
 
-firecrawl is a hosted service for turning sites into clean markdown at scale: crawl jobs, JS
-rendering farms, structured extraction, and an API key. webscour is the opposite shape, a local tool
-for one query, with no account, no credits and no state, and it tells you which engine answered
-instead of hiding the plumbing. An MCP server is a transport: it puts a tool behind a protocol, and
-then something still has to be installed, run and authenticated. `wsc` is a plain executable that an
-agent, a shell script or a human calls the same way, so no server has to be running for it to work.
-The page verbs (`fetch`, `pdf`, `map`, `crawl`) are not here; they live in Firecrawl Local.
+Firecrawl Cloud is a hosted, credit-metered service (`$5.00 / 1k` searches at 2 credits per 10
+results on Standard) for crawl jobs, JS rendering farms, structured extraction, and API-keyed
+search. `webscour` is the opposite shape: a local binary for one query, with no account, no
+credits and no state, and it tells you which engine answered instead of hiding the plumbing. An MCP
+server is a transport: it puts a tool behind a protocol, and then something still has to be
+installed, run and authenticated. `wsc` is a plain executable that an agent, a shell script or a
+human calls the same way, so no server has to be running for it to work. The page verbs (`fetch`,
+`pdf`, `map`, `crawl`) are not here; they live in Firecrawl Local.
 
 ## Limitations
 
@@ -159,20 +206,24 @@ The page verbs (`fetch`, `pdf`, `map`, `crawl`) are not here; they live in Firec
 
 ```bash
 cd rust
-cargo test --release              # 182 tests: pure parsers, ranking, fusion plus fixtures, offline
-cargo clippy --release --all-targets
-./target/release/wsc --self-test  # 63 checks, compiled in
+cargo test --release              # 215 tests: pure parsers, ranking, fusion plus fixtures, offline
+cargo clippy --release --all-targets -- -D warnings
+./target/release/wsc --self-test  # 72 checks, compiled in
 ```
 
-The eval is a release-time measurement, not a gate: 40 labelled queries, hit at 3, median latency.
+The eval is a release-time measurement, not a gate: 40 labelled queries (v1) + 30 labelled queries
+(v2: Turkish, comparison, research, debugging) + blind public Hugging Face splits.
 `rust/REPORT.md` holds the evidence and the decisions behind the dependency choices.
 
-## Benchmarks
+## Star History
 
-Reproducible blind retrieval benchmarks against public Hugging Face datasets
-(`openbenchmarks/OB-Company-News`, `google/simpleqa-verified`, `google/frames-benchmark`,
-`openbenchmarks/OB-Code-WebSearch`), a `raw-searxng` baseline, and a drop-in
-`youdotcom-oss/web-search-api-evals` sampler live in [`benchmarks/`](benchmarks/README.md).
+<a href="https://www.star-history.com/#FurBlood344324/webscour&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=FurBlood344324/webscour&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=FurBlood344324/webscour&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=FurBlood344324/webscour&type=Date" width="800" />
+  </picture>
+</a>
 
 ## License
 
