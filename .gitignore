@@ -4,3 +4,6 @@ target/
 # Scratch space for agents and worktrees.
 .agent-out/
 .wt/
+
+__pycache__/
+*.pyc
