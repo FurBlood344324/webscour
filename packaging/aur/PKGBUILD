@@ -1,10 +1,10 @@
 # Staged not submitted: AUR registration is closed for now (2026-11-20).
-# pkgver matches the published crates.io release (webscour 0.5.0); the sha256sum below is
+# pkgver matches the published crates.io release (webscour 0.6.0); the sha256sum below is
 # the real .crate tarball hash, filled by hand after the release (updpkgsums re-derives it).
 # Submission procedure is in packaging/aur/README.md. No CI: hands only.
 
 pkgname=webscour
-pkgver=0.5.0
+pkgver=0.6.0
 pkgrel=1
 pkgdesc='Keyless web search CLI for agents: local SearXNG first, scraper fallbacks, structured sources'
 arch=('x86_64' 'aarch64')
@@ -13,7 +13,7 @@ license=('MIT')
 depends=('gcc-libs')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.crate::https://crates.io/api/v1/crates/$pkgname/$pkgver/download")
-sha256sums=('562e47d655ddbc2ec338f9b8049ac680ba93a4819e6161852949359d6c2a4bee')
+sha256sums=('9d642ff9962f52d1fd589181927f8f37805073ab9a104f557576b943fd180655')
 
 prepare() {
   cd "$pkgname-$pkgver"
