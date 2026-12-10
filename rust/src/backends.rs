@@ -571,7 +571,7 @@ fn searx_with<W: FnMut(&str)>(
         }
         rows
     });
-    util::refine(query, rows, limit)
+    util::refine_no_prior(query, rows, limit)
 }
 
 /// One fallback draw. Mwmbl and Purili answer JSON, so there is no page and no bot check; the
@@ -705,7 +705,7 @@ fn broad_search<W: FnMut(&str)>(
         }
         (rows, note)
     });
-    (util::refine(query, rows, limit), note)
+    (util::refine_no_prior(query, rows, limit), note)
 }
 
 /// The two subjects of `X vs Y`: up to three words on each side of the marker, so a long tail
