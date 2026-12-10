@@ -129,19 +129,21 @@ contract. No `tokio`, no `reqwest`: a runtime and a TLS stack for a handful of s
 ## Tests
 
 ```
-cargo test              # 182 tests: pure parsers, ranking, fusion + fixture suite (offline)
-wsc --self-test         # 63 checks, compiled in, so a built binary proves itself
+cargo test              # 215 tests: pure parsers, ranking, fusion + fixture suite (offline)
+wsc --self-test         # 72 checks, compiled in, so a built binary proves itself
 ```
 
 Fixtures live in `tests/fixtures/` and are the payload shapes the live endpoints returned.
 `src/selftest.rs` embeds them with `include_str!`; `tests/fixtures_test.rs` reads them from disk, so
 a fixture cannot drift into passing only one of the two paths.
 
-The eval is a release-time measurement, not a gate. On 2026-12-09 (cold `--no-cache`), the 40-query
-v1 suite measured 31/40 hit at 3 (77.5 %), 100 % answered, median 1.28 s, 0 % bare roots, 0 %
-foreign-script noise, and the 30-query v2 suite (Turkish, comparison, research, debugging) measured
-23/30 hit at 3 (76.7 %), 100 % answered, 0 % bare roots, 0 % foreign-script noise. That is one
-machine on one day, not a promise.
+The eval is a release-time measurement, not a gate. On 2026-12-10 (cold `--no-cache`), the 40-query
+v1 suite measured 32/40 hit at 3 (80.0 %), 28/40 rank 1 (70.0 %), 100 % answered, median 1.07 s,
+0 % bare roots, 0 % foreign-script noise, and the 30-query v2 suite (Turkish, comparison, research,
+debugging) measured 23/30 hit at 3 (76.7 %), 100 % answered, median 1.15 s, 0 % bare roots, 0 %
+foreign-script noise. Blind public retrieval results (`SimpleQA Verified`, `FRAMES`,
+`OB-Company-News`, `OB-Code-WebSearch`) live in `benchmarks/README.md`. That is one machine on one
+day, not a promise.
 
 ## Out of scope
 
