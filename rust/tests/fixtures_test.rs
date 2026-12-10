@@ -678,10 +678,11 @@ fn the_v06_natural_draw_keeps_the_page_the_engines_put_first() {
 }
 
 #[test]
-fn the_v06_one_host_holds_four_articles_for_a_question_and_two_for_a_keyword() {
+fn the_v06_one_host_holds_four_articles_for_a_long_question_and_two_for_a_medium_one() {
     let doc = json("rank_v06.json");
     let query = doc["diversity_query"].as_str().expect("a query");
     let short = doc["short_query"].as_str().expect("a query");
+    let medium = doc["medium_query"].as_str().expect("a query");
     let draw = || rows_of(&doc["diversity_draw"]);
     let four = util::rank(query, draw());
     let urls: Vec<&str> = four.iter().map(|r| r.url.as_str()).collect();
@@ -696,18 +697,57 @@ fn the_v06_one_host_holds_four_articles_for_a_question_and_two_for_a_keyword() {
         ],
         "the third and fourth article were pushed into the overflow tier"
     );
-    // The short-query limit is not touched: the second host takes its turn at three.
-    let two = util::rank(short, draw());
-    let short_urls: Vec<&str> = two.iter().map(|r| r.url.as_str()).collect();
+    // The medium and the short limit are not touched: the second host takes its turn at three.
+    for q in [short, medium] {
+        let two = util::rank(q, draw());
+        let two_urls: Vec<&str> = two.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(
+            two_urls,
+            vec![
+                "https://one.example/treaty/1",
+                "https://one.example/treaty/2",
+                "https://two.example/notes",
+                "https://one.example/treaty/3",
+                "https://one.example/treaty/4",
+            ],
+            "{} moved the per-host limit",
+            q
+        );
+    }
+}
+
+#[test]
+fn the_v06_medium_question_promotes_the_exact_headline_and_caps_a_host_at_two() {
+    let doc = json("rank_v06.json");
+    let query = doc["medium_query"].as_str().expect("a query");
+    let draw = rows_of(&doc["medium_draw"]);
+    assert_eq!(draw.len(), 9, "the draw is the fixture");
+    assert!(util::is_natural_question(query), "the question read as keywords");
+    // A focused question of six content terms: a headline can carry four of them plus a bigram.
+    let article = util::coverage(query, &draw[4]);
+    let generic = util::coverage(query, &draw[0]);
+    assert_eq!((article.strong, article.total), (4, 6), "the article moved");
+    assert_eq!((generic.strong, generic.total), (1, 2), "the generic row moved");
+    assert!(
+        util::row_score(query, &draw[4]) > util::row_score(query, &draw[0]),
+        "the exact headline lost to the row the engine put first"
+    );
+    let got = util::rank(query, draw);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
     assert_eq!(
-        short_urls,
+        urls,
         vec![
-            "https://one.example/treaty/1",
-            "https://one.example/treaty/2",
-            "https://two.example/notes",
-            "https://one.example/treaty/3",
-            "https://one.example/treaty/4",
-        ]
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "https://news.example/kestrel",
+            "https://history.example/1937-opened",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge_timeline",
+            "https://diary.example/bridge",
+            "https://notes.example/eng",
+            "https://example.org/b",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge_awards",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge_gallery",
+        ],
+        "the medium question did not cap the host at two and queue the rest"
     );
 }
 

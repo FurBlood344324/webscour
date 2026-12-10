@@ -79,6 +79,7 @@ fn checks() -> Vec<Check> {
         ("natural question rank", natural_rank),
         ("natural host spread", natural_spread),
         ("natural bands", natural_bands),
+        ("medium question bands", medium_bands),
         ("natural docs guard", natural_doc_guard),
         ("diacritic folding", diacritic_folding),
         ("search page echo", serp_echo),
@@ -491,13 +492,110 @@ fn natural_bands() -> Result<(), String> {
     )
 }
 
-/// A long question reads the documentation host only on a row that also carries a query term, and
-/// reads no documentation mark at all out of a host or a path that merely shares a word with it.
-fn natural_doc_guard() -> Result<(), String> {
-    let q = "which poet wrote the poem about the south station in the city during the war";
-    want(util::is_natural_question(q), || {
+/// A medium question, five to seven content terms, is scored as its own band: the exact headline
+/// at four is promoted over the row the engine put first, and one host is capped at two rows.
+/// The long band of the same draw keeps four.
+fn medium_bands() -> Result<(), String> {
+    let doc = json(FIX_RANK06);
+    let query = doc["medium_query"].as_str().unwrap_or("");
+    let draw = drawn_rows(&doc["medium_draw"]);
+    want(draw.len() == 9, || format!("{} rows", draw.len()))?;
+    want(util::is_natural_question(query), || {
         "the question read as keywords".into()
     })?;
+    let article = util::coverage(query, &draw[4]);
+    let generic = util::coverage(query, &draw[0]);
+    want((article.strong, article.total) == (4, 6), || {
+        format!("{:?}", article)
+    })?;
+    want((generic.strong, generic.total) == (1, 2), || {
+        format!("{:?}", generic)
+    })?;
+    let exact = util::row_score(query, &draw[4]);
+    let loose = util::row_score(query, &draw[0]);
+    want(exact > loose, || format!("{} vs {}", exact, loose))?;
+    let got = util::rank(query, draw);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    want(
+        urls.first().copied() == Some("https://encyclopaedia.example/wiki/Kestrel_Bridge"),
+        || format!("{:?}", urls),
+    )?;
+    // the third and the fourth article of that host fell behind the other hosts of the draw
+    want(urls.get(5).copied() == Some("https://notes.example/eng"), || {
+        format!("{:?}", urls)
+    })?;
+    let rows = || {
+        let mut rows = Vec::new();
+        for i in 1..=4 {
+            rows.push(Row::raw(
+                &format!("Treaty of the conference {}", i),
+                &format!("https://one.example/treaty/{}", i),
+                "signed at the conference that ended the war",
+            ));
+        }
+        rows.push(Row::raw("Something else", "https://two.example/notes", ""));
+        rows
+    };
+    let medium = util::rank(
+        "which treaties were signed at the conference that ended the war",
+        rows(),
+    );
+    let medium_urls: Vec<&str> = medium.iter().map(|r| r.url.as_str()).collect();
+    want(medium_urls.get(2).copied() == Some("https://two.example/notes"), || {
+        format!("{:?}", medium_urls)
+    })?;
+    let long = util::rank(
+        "which three treaties were signed at the peace conference that ended the war in the same european city",
+        rows(),
+    );
+    let long_urls: Vec<&str> = long.iter().map(|r| r.url.as_str()).collect();
+    want(long_urls.get(3).copied() == Some("https://one.example/treaty/4"), || {
+        format!("{:?}", long_urls)
+    })?;
+    want(long_urls.get(4).copied() == Some("https://two.example/notes"), || {
+        format!("{:?}", long_urls)
+    })
+}
+
+/// A natural question in the medium or the long band reads the documentation host only on a row
+/// that also carries a query term, and reads no documentation mark at all out of a host or a path
+/// that merely shares a word with it.
+fn natural_doc_guard() -> Result<(), String> {
+    // the medium band and the long band read the same guard
+    for q in [
+        "which poet wrote the poem about the south station in the city during the war",
+        "which poet wrote the poem about the south station in the city during the war in 1915",
+    ] {
+        want(util::is_natural_question(q), || {
+            "the question read as keywords".into()
+        })?;
+        let row = |host: &str, path: &str| {
+            Row::raw(
+                "Poem of the south",
+                &format!("https://{}{}", host, path),
+                "the poem was written during the war in the city",
+            )
+        };
+        let neutral = util::row_score(q, &row("example.org", "/notes/1"));
+        for (host, path) in [
+            ("poemhub.example", "/notes/1"),
+            ("southcollege.example", "/notes/1"),
+            ("example.org", "/api/1"),
+            ("example.org", "/guide/1"),
+        ] {
+            let scored = util::row_score(q, &row(host, path));
+            want(scored == neutral, || {
+                format!("{}{} was scored {} against {}", host, path, scored, neutral)
+            })?;
+        }
+        let docs = util::row_score(q, &row("docs.example.org", "/notes/1"));
+        want(docs == neutral + 2, || format!("{} vs {}", docs, neutral))?;
+        let notice = Row::raw("Site notice", "https://docs.example.org/notes/2", "");
+        let scored = util::row_score(q, &notice);
+        want(scored == 0, || {
+            format!("an unrelated docs page scored {}", scored)
+        })?;
+    }
     let row = |host: &str, path: &str| {
         Row::raw(
             "Poem of the south",
@@ -505,25 +603,6 @@ fn natural_doc_guard() -> Result<(), String> {
             "the poem was written during the war in the city",
         )
     };
-    let neutral = util::row_score(q, &row("example.org", "/notes/1"));
-    for (host, path) in [
-        ("poemhub.example", "/notes/1"),
-        ("southcollege.example", "/notes/1"),
-        ("example.org", "/api/1"),
-        ("example.org", "/guide/1"),
-    ] {
-        let scored = util::row_score(q, &row(host, path));
-        want(scored == neutral, || {
-            format!("{}{} was scored {} against {}", host, path, scored, neutral)
-        })?;
-    }
-    let docs = util::row_score(q, &row("docs.example.org", "/notes/1"));
-    want(docs == neutral + 2, || format!("{} vs {}", docs, neutral))?;
-    let notice = Row::raw("Site notice", "https://docs.example.org/notes/2", "");
-    let scored = util::row_score(q, &notice);
-    want(scored == 0, || {
-        format!("an unrelated docs page scored {}", scored)
-    })?;
     // a keyword query still reads both marks
     let short = "poem south station";
     want(

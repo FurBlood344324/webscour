@@ -38,7 +38,7 @@
       "engines": ["brave"]
     }
   ],
-  "diversity_query": "which three treaties were signed at the conference that ended the war in the same city",
+  "diversity_query": "which three treaties were signed at the peace conference that ended the war in the same european city",
   "short_query": "treaty conference",
   "diversity_draw": [
     {
@@ -69,6 +69,63 @@
       "title": "Something else",
       "url": "https://two.example/notes",
       "snippet": "",
+      "engines": ["brave"]
+    }
+  ],
+  "medium_query": "which engineer designed the kestrel bridge that opened in 1937",
+  "medium_draw": [
+    {
+      "title": "Kestrel news",
+      "url": "https://news.example/kestrel",
+      "snippet": "the engineer notes",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Bridge diary",
+      "url": "https://diary.example/bridge",
+      "snippet": "designed long ago",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Opened in 1937",
+      "url": "https://history.example/1937-opened",
+      "snippet": "bridge",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Notes on engineering",
+      "url": "https://notes.example/eng",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Engineer designed the Kestrel Bridge",
+      "url": "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+      "snippet": "the span opened in 1937",
+      "engines": ["brave", "bing"]
+    },
+    {
+      "title": "Kestrel Bridge timeline",
+      "url": "https://encyclopaedia.example/wiki/Kestrel_Bridge_timeline",
+      "snippet": "opened in 1937",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Kestrel Bridge awards",
+      "url": "https://encyclopaedia.example/wiki/Kestrel_Bridge_awards",
+      "snippet": "designed by an engineer",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Kestrel Bridge gallery",
+      "url": "https://encyclopaedia.example/wiki/Kestrel_Bridge_gallery",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Something else",
+      "url": "https://example.org/b",
+      "snippet": "nothing to do with it",
       "engines": ["brave"]
     }
   ],
