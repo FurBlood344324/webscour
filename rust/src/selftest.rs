@@ -78,6 +78,10 @@ fn checks() -> Vec<Check> {
         ("host diversity", host_diversity),
         ("natural question rank", natural_rank),
         ("natural host spread", natural_spread),
+        ("natural bands", natural_bands),
+        ("natural docs guard", natural_doc_guard),
+        ("diacritic folding", diacritic_folding),
+        ("search page echo", serp_echo),
         ("grammar words", grammar_words),
         ("snippet band cap", snippet_cap),
         ("dedupe provenance", dedupe_provenance),
@@ -462,6 +466,123 @@ fn natural_spread() -> Result<(), String> {
     })
 }
 
+/// A long question's lexical bands are capped, so a concise answer at five leads the seven pages
+/// that stuff six question words into their titles from the sixth slot on.
+fn natural_bands() -> Result<(), String> {
+    let doc = json(FIX_RANK06);
+    let query = doc["stuffing_query"].as_str().unwrap_or("");
+    let draw = drawn_rows(&doc["stuffing_draw"]);
+    want(draw.len() == 13, || format!("{} rows", draw.len()))?;
+    want(util::is_natural_question(query), || {
+        "the question read as keywords".into()
+    })?;
+    let answer = util::coverage(query, &draw[5]);
+    let tail = util::coverage(query, &draw[12]);
+    want(answer.strong == 1, || format!("{:?}", answer))?;
+    want(tail.strong >= 5, || format!("{:?}", tail))?;
+    let concise = util::row_score(query, &draw[5]);
+    let padded = util::row_score(query, &draw[12]);
+    want(concise > padded, || format!("{} vs {}", concise, padded))?;
+    let got = util::rank(query, draw);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    want(
+        urls.first().copied() == Some("https://encyclopaedia.example/wiki/Kestrel_Bridge"),
+        || format!("{:?}", urls),
+    )
+}
+
+/// A long question reads the documentation host only on a row that also carries a query term, and
+/// reads no documentation mark at all out of a host or a path that merely shares a word with it.
+fn natural_doc_guard() -> Result<(), String> {
+    let q = "which poet wrote the poem about the south station in the city during the war";
+    want(util::is_natural_question(q), || {
+        "the question read as keywords".into()
+    })?;
+    let row = |host: &str, path: &str| {
+        Row::raw(
+            "Poem of the south",
+            &format!("https://{}{}", host, path),
+            "the poem was written during the war in the city",
+        )
+    };
+    let neutral = util::row_score(q, &row("example.org", "/notes/1"));
+    for (host, path) in [
+        ("poemhub.example", "/notes/1"),
+        ("southcollege.example", "/notes/1"),
+        ("example.org", "/api/1"),
+        ("example.org", "/guide/1"),
+    ] {
+        let scored = util::row_score(q, &row(host, path));
+        want(scored == neutral, || {
+            format!("{}{} was scored {} against {}", host, path, scored, neutral)
+        })?;
+    }
+    let docs = util::row_score(q, &row("docs.example.org", "/notes/1"));
+    want(docs == neutral + 2, || format!("{} vs {}", docs, neutral))?;
+    let notice = Row::raw("Site notice", "https://docs.example.org/notes/2", "");
+    let scored = util::row_score(q, &notice);
+    want(scored == 0, || {
+        format!("an unrelated docs page scored {}", scored)
+    })?;
+    // a keyword query still reads both marks
+    let short = "poem south station";
+    want(
+        util::row_score(short, &row("poemhub.example", "/notes/1"))
+            > util::row_score(short, &row("example.org", "/notes/1")),
+        || "a keyword query stopped reading the host".into(),
+    )?;
+    want(
+        util::row_score(short, &row("example.org", "/api/1"))
+            > util::row_score(short, &row("example.org", "/notes/1")),
+        || "a keyword query stopped reading the path".into(),
+    )
+}
+
+/// A title written with its diacritics answers the ASCII spelling of its name, and folding a title
+/// never turns another script into Latin.
+fn diacritic_folding() -> Result<(), String> {
+    let doc = json(FIX_RANK06);
+    let query = doc["diacritic_query"].as_str().unwrap_or("");
+    let draw = drawn_rows(&doc["diacritic_draw"]);
+    want(draw.len() == 4, || format!("{} rows", draw.len()))?;
+    for row in draw.iter().take(3) {
+        let cov = util::coverage(query, row);
+        want(cov.strong == 1, || format!("{} {:?}", row.title, cov))?;
+        want(!util::script_mismatch(query, row), || row.title.clone())?;
+    }
+    let kept = util::on_topic(query, &draw);
+    want(kept.len() == 3, || {
+        format!("{} rows in the on-topic pool", kept.len())
+    })?;
+    let hangul = Row::raw("주간 소년 점프", "https://velog.io/@me/jump", "주간 소년 점프");
+    want(util::script_mismatch(query, &hangul), || {
+        "a Hangul row passed a Latin query".into()
+    })
+}
+
+/// A page titled `Search results for ...` is an echo of the query rather than an answer, and the
+/// article behind it outranks it.
+fn serp_echo() -> Result<(), String> {
+    let doc = json(FIX_RANK06);
+    let query = doc["serp_query"].as_str().unwrap_or("");
+    let draw = drawn_rows(&doc["serp_draw"]);
+    want(draw.len() == 2, || format!("{} rows", draw.len()))?;
+    let mut twin = draw[0].clone();
+    twin.title = "Notes on engineer designed bridge carries road river".into();
+    want(util::coverage(query, &draw[0]).strong >= 5, || {
+        "the echo is not an echo".into()
+    })?;
+    let echo = util::row_score(query, &draw[0]);
+    let plain = util::row_score(query, &twin);
+    want(echo + 4 == plain, || format!("{} vs {}", echo, plain))?;
+    let got = util::rank(query, draw);
+    want(
+        got.first().map(|r| r.url.as_str())
+            == Some("https://encyclopaedia.example/wiki/Kestrel_Bridge"),
+        || format!("{:?}", got.first().map(|r| r.url.clone())),
+    )
+}
+
 /// The grammar filter, as the two bands it is meant to serve: a short technical query keeps every
 /// word that names its subject, and a question loses the words that do not.
 fn grammar_words() -> Result<(), String> {
@@ -498,21 +619,37 @@ fn grammar_words() -> Result<(), String> {
     )
 }
 
-/// A snippet is worth four points however much of the question it repeats.
+/// A snippet is worth four points however much of a keyword query it repeats, and two on a long
+/// question, where every word of the sentence can turn up in some page's prose.
 fn snippet_cap() -> Result<(), String> {
-    let q = "alpha bravo charlie delta echo foxtrot golf hotel india";
+    let question = "alpha bravo charlie delta echo foxtrot golf hotel india";
     let nine = Row::raw(
         "Notes",
         "https://example.org/notes",
         "delta and golf, bravo, hotel, india, echo, charlie, foxtrot, alpha",
     );
-    let band = util::coverage(q, &nine);
+    let band = util::coverage(question, &nine);
     want(band.total == 9 && band.strong == 0, || format!("{:?}", band))?;
-    let stuffed = util::row_score(q, &nine);
-    want(stuffed == 4, || format!("the snippet band was worth {}", stuffed))?;
+    let prose = util::row_score(question, &nine);
+    want(prose == 2, || {
+        format!("the long-question snippet band was worth {}", prose)
+    })?;
     let titled = Row::raw("Alpha bravo charlie", "https://example.org/alpha-bravo", "");
-    want(util::row_score(q, &titled) > stuffed, || {
+    want(util::row_score(question, &titled) > prose, || {
         "a title hit lost to prose".into()
+    })?;
+    // A keyword query keeps the documented four-point band.
+    let q = "alpha bravo charlie delta";
+    let four = Row::raw(
+        "Notes",
+        "https://example.org/notes4",
+        "delta charlie bravo alpha",
+    );
+    let band = util::coverage(q, &four);
+    want(band.total == 4 && band.strong == 0, || format!("{:?}", band))?;
+    let kept = util::row_score(q, &four);
+    want(kept == 4, || {
+        format!("the snippet band was worth {}", kept)
     })
 }
 

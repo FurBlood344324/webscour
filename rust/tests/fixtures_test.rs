@@ -710,3 +710,91 @@ fn the_v06_one_host_holds_four_articles_for_a_question_and_two_for_a_keyword() {
         ]
     );
 }
+
+#[test]
+fn the_v06_stuffing_draw_keeps_a_concise_answer_from_the_fifth_slot_on_top() {
+    let doc = json("rank_v06.json");
+    let query = doc["stuffing_query"].as_str().expect("a query");
+    let draw = rows_of(&doc["stuffing_draw"]);
+    assert_eq!(draw.len(), 13, "the draw is the fixture");
+    assert!(util::is_natural_question(query), "the question read as keywords");
+    // The answer carries one question term in its title and two engines; every tail row stuffs
+    // six into its title and carries one.
+    let answer = util::coverage(query, &draw[5]);
+    let tail = util::coverage(query, &draw[12]);
+    assert_eq!((answer.strong, answer.total), (1, 5), "the answer moved");
+    assert_eq!((tail.strong, tail.total), (6, 6), "the tail moved");
+    assert!(
+        util::row_score(query, &draw[5]) > util::row_score(query, &draw[12]),
+        "the capped title band did not hold"
+    );
+    // The fifth slot is inside the ten the engine order reaches, so the answer leads and every
+    // stuffed page behind the twelfth slot follows it.
+    let got = util::rank(query, draw);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "https://blog0.example/notes/x",
+            "https://blog1.example/notes/x",
+            "https://blog2.example/notes/x",
+            "https://blog3.example/notes/x",
+            "https://blog4.example/notes/x",
+            "https://blog5.example/notes/x",
+            "https://blog6.example/notes/x",
+            "https://example0.org/about",
+            "https://example1.org/about",
+            "https://example2.org/about",
+            "https://example3.org/about",
+            "https://example4.org/about",
+        ]
+    );
+}
+
+#[test]
+fn the_v06_diacritic_draw_answers_an_ascii_query() {
+    let doc = json("rank_v06.json");
+    let query = doc["diacritic_query"].as_str().expect("a query");
+    let draw = rows_of(&doc["diacritic_draw"]);
+    assert_eq!(draw.len(), 4, "the draw is the fixture");
+    for row in &draw[..3] {
+        assert_eq!(util::coverage(query, row).strong, 1, "{}", row.title);
+        assert!(!util::script_mismatch(query, row), "{}", row.title);
+    }
+    // The pens page shares no term and drops out of the on-topic pool.
+    assert_eq!(util::coverage(query, &draw[3]).total, 0);
+    let kept = util::on_topic(query, &draw);
+    let titles: Vec<&str> = kept.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec!["Weekly Shōnen Jump", "Montréal", "Antonín Dvořák"],
+        "a folded title left the pool"
+    );
+}
+
+#[test]
+fn the_v06_search_results_page_loses_to_the_article_behind_it() {
+    let doc = json("rank_v06.json");
+    let query = doc["serp_query"].as_str().expect("a query");
+    let draw = rows_of(&doc["serp_draw"]);
+    assert_eq!(draw.len(), 2, "the draw is the fixture");
+    let serp = &draw[0];
+    assert!(util::coverage(query, serp).strong >= 5, "the echo is not an echo");
+    // Same url and snippet, a title of its own: the echo is worth exactly four points less.
+    let mut twin = serp.clone();
+    twin.title = "Notes on engineer designed bridge carries road river".into();
+    assert_eq!(
+        util::row_score(query, serp),
+        util::row_score(query, &twin) - 4
+    );
+    let got = util::rank(query, draw);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "https://engine.example/search/1",
+        ]
+    );
+}

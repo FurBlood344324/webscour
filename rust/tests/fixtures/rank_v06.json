@@ -71,5 +71,128 @@
       "snippet": "",
       "engines": ["brave"]
     }
+  ],
+  "stuffing_query": "which engineer designed the bridge that carries the road across the river and opened in 1937",
+  "stuffing_draw": [
+    {
+      "title": "About us 0",
+      "url": "https://example0.org/about",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "About us 1",
+      "url": "https://example1.org/about",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "About us 2",
+      "url": "https://example2.org/about",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "About us 3",
+      "url": "https://example3.org/about",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "About us 4",
+      "url": "https://example4.org/about",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Kestrel Bridge",
+      "url": "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+      "snippet": "The span was designed by an engineer; it opened in 1937",
+      "engines": ["brave", "bing"]
+    },
+    {
+      "title": "Engineer designed bridge carries road river 0",
+      "url": "https://blog0.example/notes/x",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Engineer designed bridge carries road river 1",
+      "url": "https://blog1.example/notes/x",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Engineer designed bridge carries road river 2",
+      "url": "https://blog2.example/notes/x",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Engineer designed bridge carries road river 3",
+      "url": "https://blog3.example/notes/x",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Engineer designed bridge carries road river 4",
+      "url": "https://blog4.example/notes/x",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Engineer designed bridge carries road river 5",
+      "url": "https://blog5.example/notes/x",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Engineer designed bridge carries road river 6",
+      "url": "https://blog6.example/notes/x",
+      "snippet": "",
+      "engines": ["brave"]
+    }
+  ],
+  "diacritic_query": "shonen montreal dvorak",
+  "diacritic_draw": [
+    {
+      "title": "Weekly Shōnen Jump",
+      "url": "https://en.example/wiki/Shōnen_Jump",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Montréal",
+      "url": "https://en.example/wiki/Montréal",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Antonín Dvořák",
+      "url": "https://en.example/wiki/Antonín_Dvořák",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Fountain pens",
+      "url": "https://example.org/pens",
+      "snippet": "how to fill a cartridge",
+      "engines": ["brave"]
+    }
+  ],
+  "serp_query": "which engineer designed the bridge that carries the road across the river and opened in 1937",
+  "serp_draw": [
+    {
+      "title": "Search results for engineer designed bridge carries road river",
+      "url": "https://engine.example/search/1",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Kestrel Bridge",
+      "url": "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+      "snippet": "The span was designed by an engineer; it opened in 1937",
+      "engines": ["brave", "bing"]
+    }
   ]
 }
