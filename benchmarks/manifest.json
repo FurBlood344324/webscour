@@ -1,0 +1,60 @@
+{
+  "seed": 20261209,
+  "hygiene": "heldout splits are blind evaluation sets; do not inspect or tune rules on heldout items",
+  "benchmarks": {
+    "ob-company-news": {
+      "source": "openbenchmarks/OB-Company-News",
+      "total": 100,
+      "splits": {
+        "full": {
+          "path": "splits/ob-company-news-full.jsonl",
+          "n": 100,
+          "sha256": "b85a2327099fb5cebfe77ac2fc50acd8234bb5dbd969b3eb821ed293482ec975"
+        }
+      }
+    },
+    "simpleqa-verified": {
+      "source": "google/simpleqa-verified",
+      "total": 1000,
+      "splits": {
+        "dev": {
+          "path": "splits/simpleqa-verified-dev.jsonl",
+          "n": 30,
+          "sha256": "85ccce603f4c7d08cdab7346ccc3babc62cc033ab71a3685d30a92c90cafc366"
+        },
+        "heldout": {
+          "path": "splits/simpleqa-verified-heldout.jsonl",
+          "n": 100,
+          "sha256": "eeaa15085e3671b858f2724b946e0ec1b4277ea1574576fc33a930147cf37176"
+        }
+      }
+    },
+    "frames": {
+      "source": "google/frames-benchmark",
+      "total": 824,
+      "splits": {
+        "dev": {
+          "path": "splits/frames-dev.jsonl",
+          "n": 30,
+          "sha256": "556ac1f9c16af51573d84e65c2d4a8004ceaee5d60a264c94ee7b553dcbfc971"
+        },
+        "heldout": {
+          "path": "splits/frames-heldout.jsonl",
+          "n": 100,
+          "sha256": "48212ac04fa4a1620155d57a09355fa0ca38ceceeacc0e50c9628d146553e317"
+        }
+      }
+    },
+    "ob-code-websearch": {
+      "source": "openbenchmarks/OB-Code-WebSearch",
+      "total": 30,
+      "splits": {
+        "public": {
+          "path": "splits/ob-code-websearch-public.jsonl",
+          "n": 30,
+          "sha256": "f2be90e79bc63cdce3414bdea6fb02e356455d8a05cbf1926247090d1c4fdc38"
+        }
+      }
+    }
+  }
+}

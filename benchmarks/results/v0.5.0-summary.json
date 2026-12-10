@@ -1,0 +1,550 @@
+{
+  "release": "webscour 0.5.0",
+  "date": "2026-12-10",
+  "seed": 20261209,
+  "searxng_commit": "41017942909eb759cf3f0ed820d7b8001582ef0a",
+  "notes": [
+    "Cold runs (--no-cache) with 1.1s pacing between queries on a single residential IP.",
+    "Held-out splits for SimpleQA Verified (n=100) and FRAMES (n=100) were never inspected during development.",
+    "AR@k is strict word-boundary normalized substring recall on title + snippet (plus fetched body in wsc-read3), without an LLM synthesizer or judge.",
+    "OB-Code-WebSearch was run as a single-shot mechanical query from the first ticket sentence, not a 32-turn coding agent loop."
+  ],
+  "runs": {
+    "ob-news-raw-searxng": {
+      "timestamp": "2026-12-10T06:59:51.502271+00:00",
+      "wsc_version": "webscour 0.5.0",
+      "backend": "raw-searxng",
+      "split": "ob-company-news-full.jsonl",
+      "limit": 10,
+      "summary": {
+        "n": 100,
+        "answered_pct": 100.0,
+        "ar_1_pct": 33.0,
+        "ar_5_pct": 78.0,
+        "ar_10_pct": 90.0,
+        "url_1_pct": null,
+        "url_5_pct": null,
+        "url_10_pct": null,
+        "url_recall_10_pct": null,
+        "req_tokens_5_pct": null,
+        "req_tokens_10_pct": null,
+        "p50_ms": 2330.7,
+        "p95_ms": 5003.3,
+        "bare_root_pct": 2.8,
+        "foreign_script_pct": 0.1,
+        "avg_distinct_hosts_5": 4.76,
+        "cost_per_1k_usd": 0.0,
+        "top_engines": [
+          [
+            "yahoo",
+            100
+          ],
+          [
+            "naver web",
+            96
+          ],
+          [
+            "fynd",
+            89
+          ],
+          [
+            "purili",
+            70
+          ],
+          [
+            "seznam",
+            62
+          ],
+          [
+            "mwmbl",
+            61
+          ],
+          [
+            "abcnyheter",
+            43
+          ],
+          [
+            "rawweb",
+            12
+          ],
+          [
+            "wiby",
+            8
+          ]
+        ]
+      }
+    },
+    "ob-news-wsc": {
+      "timestamp": "2026-12-10T07:06:44.497130+00:00",
+      "wsc_version": "webscour 0.5.0",
+      "backend": "wsc",
+      "split": "ob-company-news-full.jsonl",
+      "limit": 10,
+      "summary": {
+        "n": 100,
+        "answered_pct": 100.0,
+        "ar_1_pct": 55.0,
+        "ar_5_pct": 78.0,
+        "ar_10_pct": 89.0,
+        "url_1_pct": null,
+        "url_5_pct": null,
+        "url_10_pct": null,
+        "url_recall_10_pct": null,
+        "req_tokens_5_pct": null,
+        "req_tokens_10_pct": null,
+        "p50_ms": 2362.4,
+        "p95_ms": 6006.6,
+        "bare_root_pct": 0.0,
+        "foreign_script_pct": 0.0,
+        "avg_distinct_hosts_5": 4.48,
+        "cost_per_1k_usd": 0.0,
+        "top_engines": [
+          [
+            "yahoo",
+            96
+          ],
+          [
+            "purili",
+            80
+          ],
+          [
+            "naver web",
+            54
+          ],
+          [
+            "abcnyheter",
+            50
+          ],
+          [
+            "fynd",
+            24
+          ],
+          [
+            "mwmbl",
+            15
+          ],
+          [
+            "seznam",
+            14
+          ]
+        ]
+      }
+    },
+    "simpleqa-raw-searxng": {
+      "timestamp": "2026-12-10T07:15:24.382938+00:00",
+      "wsc_version": "webscour 0.5.0",
+      "backend": "raw-searxng",
+      "split": "simpleqa-verified-heldout.jsonl",
+      "limit": 10,
+      "summary": {
+        "n": 100,
+        "answered_pct": 100.0,
+        "ar_1_pct": 33.0,
+        "ar_5_pct": 52.0,
+        "ar_10_pct": 63.0,
+        "url_1_pct": 46.0,
+        "url_5_pct": 73.0,
+        "url_10_pct": 79.0,
+        "url_recall_10_pct": 39.42,
+        "req_tokens_5_pct": null,
+        "req_tokens_10_pct": null,
+        "p50_ms": 5002.8,
+        "p95_ms": 5005.1,
+        "bare_root_pct": 0.8,
+        "foreign_script_pct": 0.6,
+        "avg_distinct_hosts_5": 4.79,
+        "cost_per_1k_usd": 0.0,
+        "top_engines": [
+          [
+            "yahoo",
+            100
+          ],
+          [
+            "naver web",
+            98
+          ],
+          [
+            "fynd",
+            76
+          ],
+          [
+            "abcnyheter",
+            51
+          ],
+          [
+            "mwmbl",
+            42
+          ],
+          [
+            "purili",
+            38
+          ],
+          [
+            "rawweb",
+            28
+          ],
+          [
+            "seznam",
+            27
+          ],
+          [
+            "wiby",
+            5
+          ]
+        ]
+      }
+    },
+    "simpleqa-wsc": {
+      "timestamp": "2026-12-10T07:23:43.092737+00:00",
+      "wsc_version": "webscour 0.5.0",
+      "backend": "wsc",
+      "split": "simpleqa-verified-heldout.jsonl",
+      "limit": 10,
+      "summary": {
+        "n": 100,
+        "answered_pct": 100.0,
+        "ar_1_pct": 24.0,
+        "ar_5_pct": 45.0,
+        "ar_10_pct": 54.0,
+        "url_1_pct": 23.0,
+        "url_5_pct": 62.0,
+        "url_10_pct": 75.0,
+        "url_recall_10_pct": 37.83,
+        "req_tokens_5_pct": null,
+        "req_tokens_10_pct": null,
+        "p50_ms": 5080.8,
+        "p95_ms": 6006.8,
+        "bare_root_pct": 0.0,
+        "foreign_script_pct": 0.0,
+        "avg_distinct_hosts_5": 4.57,
+        "cost_per_1k_usd": 0.0,
+        "top_engines": [
+          [
+            "yahoo",
+            99
+          ],
+          [
+            "abcnyheter",
+            57
+          ],
+          [
+            "purili",
+            52
+          ],
+          [
+            "naver web",
+            50
+          ],
+          [
+            "duckduckgo",
+            34
+          ],
+          [
+            "mwmbl",
+            26
+          ],
+          [
+            "fynd",
+            17
+          ],
+          [
+            "rawweb",
+            3
+          ],
+          [
+            "wiby",
+            1
+          ]
+        ]
+      }
+    },
+    "frames-raw-searxng": {
+      "timestamp": "2026-12-10T07:32:36.447114+00:00",
+      "wsc_version": "webscour 0.5.0",
+      "backend": "raw-searxng",
+      "split": "frames-heldout.jsonl",
+      "limit": 10,
+      "summary": {
+        "n": 100,
+        "answered_pct": 100.0,
+        "ar_1_pct": 4.0,
+        "ar_5_pct": 13.0,
+        "ar_10_pct": 15.0,
+        "url_1_pct": 41.0,
+        "url_5_pct": 59.0,
+        "url_10_pct": 69.0,
+        "url_recall_10_pct": 30.33,
+        "req_tokens_5_pct": null,
+        "req_tokens_10_pct": null,
+        "p50_ms": 5002.9,
+        "p95_ms": 5007.1,
+        "bare_root_pct": 0.7,
+        "foreign_script_pct": 0.2,
+        "avg_distinct_hosts_5": 4.55,
+        "cost_per_1k_usd": 0.0,
+        "top_engines": [
+          [
+            "naver web",
+            99
+          ],
+          [
+            "yahoo",
+            99
+          ],
+          [
+            "abcnyheter",
+            77
+          ],
+          [
+            "fynd",
+            55
+          ],
+          [
+            "rawweb",
+            49
+          ],
+          [
+            "purili",
+            34
+          ],
+          [
+            "mwmbl",
+            13
+          ],
+          [
+            "wiby",
+            6
+          ]
+        ]
+      }
+    },
+    "frames-wsc": {
+      "timestamp": "2026-12-10T07:42:20.391981+00:00",
+      "wsc_version": "webscour 0.5.0",
+      "backend": "wsc",
+      "split": "frames-heldout.jsonl",
+      "limit": 10,
+      "summary": {
+        "n": 100,
+        "answered_pct": 100.0,
+        "ar_1_pct": 2.0,
+        "ar_5_pct": 6.0,
+        "ar_10_pct": 10.0,
+        "url_1_pct": 5.0,
+        "url_5_pct": 24.0,
+        "url_10_pct": 42.0,
+        "url_recall_10_pct": 16.07,
+        "req_tokens_5_pct": null,
+        "req_tokens_10_pct": null,
+        "p50_ms": 5349.1,
+        "p95_ms": 6008.8,
+        "bare_root_pct": 0.0,
+        "foreign_script_pct": 0.0,
+        "avg_distinct_hosts_5": 4.62,
+        "cost_per_1k_usd": 0.0,
+        "top_engines": [
+          [
+            "yahoo",
+            96
+          ],
+          [
+            "abcnyheter",
+            68
+          ],
+          [
+            "naver web",
+            65
+          ],
+          [
+            "purili",
+            60
+          ],
+          [
+            "fynd",
+            14
+          ],
+          [
+            "mwmbl",
+            9
+          ],
+          [
+            "rawweb",
+            6
+          ],
+          [
+            "wiby",
+            1
+          ]
+        ]
+      }
+    },
+    "ob-code-raw-searxng": {
+      "timestamp": "2026-12-09T13:54:59.471861+00:00",
+      "wsc_version": "webscour 0.5.0",
+      "backend": "raw-searxng",
+      "split": "ob-code-websearch-public.jsonl",
+      "limit": 10,
+      "summary": {
+        "n": 30,
+        "answered_pct": 100.0,
+        "ar_1_pct": null,
+        "ar_5_pct": null,
+        "ar_10_pct": null,
+        "url_1_pct": 0.0,
+        "url_5_pct": 3.33,
+        "url_10_pct": 3.33,
+        "url_recall_10_pct": 3.33,
+        "req_tokens_5_pct": 3.33,
+        "req_tokens_10_pct": 3.33,
+        "p50_ms": 2555.3,
+        "p95_ms": 5003.4,
+        "bare_root_pct": 4.33,
+        "foreign_script_pct": 0.33,
+        "avg_distinct_hosts_5": 4.07,
+        "cost_per_1k_usd": 0.0,
+        "top_engines": [
+          [
+            "seznam",
+            30
+          ],
+          [
+            "yahoo",
+            30
+          ],
+          [
+            "fynd",
+            29
+          ],
+          [
+            "naver web",
+            29
+          ],
+          [
+            "abcnyheter",
+            27
+          ],
+          [
+            "duckduckgo",
+            15
+          ],
+          [
+            "purili",
+            8
+          ],
+          [
+            "rawweb",
+            6
+          ]
+        ]
+      }
+    },
+    "ob-code-wsc": {
+      "timestamp": "2026-12-09T13:57:17.570139+00:00",
+      "wsc_version": "webscour 0.5.0",
+      "backend": "wsc",
+      "split": "ob-code-websearch-public.jsonl",
+      "limit": 10,
+      "summary": {
+        "n": 30,
+        "answered_pct": 100.0,
+        "ar_1_pct": null,
+        "ar_5_pct": null,
+        "ar_10_pct": null,
+        "url_1_pct": 0.0,
+        "url_5_pct": 6.67,
+        "url_10_pct": 6.67,
+        "url_recall_10_pct": 6.67,
+        "req_tokens_5_pct": 3.33,
+        "req_tokens_10_pct": 3.33,
+        "p50_ms": 3646.8,
+        "p95_ms": 5096.4,
+        "bare_root_pct": 0.0,
+        "foreign_script_pct": 0.0,
+        "avg_distinct_hosts_5": 3.97,
+        "cost_per_1k_usd": 0.0,
+        "top_engines": [
+          [
+            "yahoo",
+            29
+          ],
+          [
+            "abcnyheter",
+            25
+          ],
+          [
+            "naver web",
+            22
+          ],
+          [
+            "seznam",
+            20
+          ],
+          [
+            "fynd",
+            15
+          ],
+          [
+            "purili",
+            15
+          ]
+        ]
+      }
+    },
+    "ob-code-wsc-read3": {
+      "timestamp": "2026-12-10T06:53:28.631231+00:00",
+      "wsc_version": "webscour 0.5.0",
+      "backend": "wsc-read3",
+      "split": "ob-code-websearch-public.jsonl",
+      "limit": 10,
+      "summary": {
+        "n": 30,
+        "answered_pct": 100.0,
+        "ar_1_pct": null,
+        "ar_5_pct": null,
+        "ar_10_pct": null,
+        "url_1_pct": 0.0,
+        "url_5_pct": 6.67,
+        "url_10_pct": 6.67,
+        "url_recall_10_pct": 6.67,
+        "req_tokens_5_pct": 3.33,
+        "req_tokens_10_pct": 3.33,
+        "p50_ms": 15091.5,
+        "p95_ms": 18255.1,
+        "bare_root_pct": 0.0,
+        "foreign_script_pct": 0.0,
+        "avg_distinct_hosts_5": 2.27,
+        "cost_per_1k_usd": 0.0,
+        "top_engines": [
+          [
+            "yahoo",
+            26
+          ],
+          [
+            "duckduckgo",
+            19
+          ],
+          [
+            "abcnyheter",
+            14
+          ],
+          [
+            "naver web",
+            8
+          ],
+          [
+            "seznam",
+            6
+          ],
+          [
+            "purili",
+            4
+          ],
+          [
+            "fynd",
+            1
+          ]
+        ]
+      }
+    }
+  }
+}
