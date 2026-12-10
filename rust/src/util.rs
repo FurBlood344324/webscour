@@ -1394,7 +1394,7 @@ fn phrase_bonus(query: &str, row: &crate::row::Row) -> i32 {
     if words.len() < 2 {
         return 0;
     }
-    let title = row.title.to_lowercase();
+    let title = fold_latin_diacritics(&row.title);
     let mut bonus = 0;
     if words
         .windows(2)
@@ -1402,9 +1402,9 @@ fn phrase_bonus(query: &str, row: &crate::row::Row) -> i32 {
     {
         bonus += 1;
     }
-    let phrase = query.trim().to_lowercase();
+    let phrase = fold_latin_diacritics(query.trim());
     if phrase.chars().count() >= 3
-        && (title.contains(&phrase) || row.snippet.to_lowercase().contains(&phrase))
+        && (title.contains(&phrase) || fold_latin_diacritics(&row.snippet).contains(&phrase))
     {
         bonus += 1;
     }
@@ -1683,8 +1683,8 @@ const LONG_WEAK_CAP: i32 = 2;
 /// and closes there, where a stuffed title would otherwise collect the whole question.
 const MEDIUM_STRONG_CAP: i32 = 4;
 
-/// The most a medium question's snippet matches are worth: three points. Above the keyword cap,
-/// because a medium question still names a subject its prose can carry, and below the long cap,
+/// The most a medium question's snippet matches are worth: three points. Above the long cap,
+/// because a medium question still names a subject its prose can carry, and below the keyword cap,
 /// because the tail of a sentence a page merely mentions is worth less than a title hit.
 const MEDIUM_WEAK_CAP: i32 = 3;
 
@@ -3441,10 +3441,10 @@ mod tests {
         for i in 1..=4 {
             rows.push(filler(i));
         }
-        rows.push(stuffed);
+        rows.push(stuffed.clone());
         assert_eq!(urls(&rank(q, rows))[0], entity.url.as_str());
         // The birthday problem: a host or a path that shares a household word with the question
-        // is not documentation, and it does not switch the prior off either
+        // is not documentation, and it does not switch the prior off inside rank_inner either
         let row = |host: &str, path: &str| {
             crate::row::Row::raw(
                 "Poem of the south",
@@ -3456,11 +3456,18 @@ mod tests {
         assert_eq!(row_score(q, &neutral), row_score(q, &row("example.org", "/guide/1")));
         assert_eq!(row_score(q, &neutral), row_score(q, &row("poemhub.example", "/notes/1")));
         let guide = row("example.org", "/guide/1");
+        assert!(rank_score(q, &guide.url) > 0, "fixture must trip has_doc_evidence");
+        // With has_doc_evidence true in the draw, entity (row_score +0) still beats stuffed
+        // (row_score +1) through rank() only if rank_inner keeps MEDIUM_UPSTREAM_PRIOR enabled.
+        let ranked_with_guide = rank(q, vec![entity.clone(), filler(1), guide, stuffed]);
         assert_eq!(
-            upstream_prior(q, &guide, 0, &coverage(q, &guide), true),
-            MEDIUM_UPSTREAM_PRIOR[0],
-            "a documentation-shaped path switched the prior off"
+            urls(&ranked_with_guide)[0],
+            entity.url.as_str(),
+            "a documentation-shaped path in the draw switched MEDIUM_UPSTREAM_PRIOR off"
         );
+        // Diacritic folding carries into phrase_bonus too
+        let shonen = crate::row::Row::raw("Weekly Shōnen Jump", "https://example.org/sj", "");
+        assert_eq!(phrase_bonus("shonen jump", &shonen), 2);
         // The one documentation mark the band keeps: a docs host on a row that carries a term
         assert_eq!(
             row_score(q, &row("docs.example.org", "/notes/1")),
