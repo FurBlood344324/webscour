@@ -1145,7 +1145,10 @@ fn strip_version(text: &str) -> String {
 pub fn merge_bundle(query: &str, pools: Vec<Vec<Row>>, limit: usize) -> Vec<Row> {
     let rows = interleave(pools);
     let rows = util::dedupe_by(rows, research_dedupe_key);
-    util::rank(query, rows).into_iter().take(limit).collect()
+    util::rank_with(query, rows, |_| 0)
+        .into_iter()
+        .take(limit)
+        .collect()
 }
 
 // ------------------------------------------------------------------ the requests
@@ -2169,5 +2172,22 @@ convolutional neural networks. </summary>
         // one word is already the command, so there is nothing to retry
         assert_eq!(man_command("systemd"), None);
         assert_eq!(man_command("--help"), None);
+    }
+
+    #[test]
+    fn merge_bundle_does_not_apply_upstream_prior_from_pool_order() {
+        let q = "which sparse attention transformer architecture reduces memory complexity on long documents?";
+        let pool_a = vec![Row::raw(
+            "Sparse notes",
+            "https://arxiv.org/abs/2501.00001",
+            "Brief note mentioning sparse.",
+        )];
+        let pool_b = vec![Row::raw(
+            "Sparse attention transformer architecture for long documents",
+            "https://github.com/org/sparse-transformer",
+            "Reduces memory complexity on long documents.",
+        )];
+        let fused = merge_bundle(q, vec![pool_a, pool_b], 5);
+        assert_eq!(fused[0].url, "https://github.com/org/sparse-transformer");
     }
 }

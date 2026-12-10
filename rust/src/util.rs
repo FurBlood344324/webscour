@@ -397,7 +397,7 @@ pub fn prefer_on_topic(
 /// itself and needs no company. A snippet counts here, unlike [`on_topic`], because a scraped
 /// row's title is often a page heading and the terms are in the body text.
 pub fn keep_on_topic(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
-    let words = terms(query);
+    let words = content_words(query);
     if words.is_empty() {
         return rows;
     }
@@ -1163,27 +1163,30 @@ const THREE_CHAR_STOPWORDS: [&str; 24] = [
 /// What stays out of this table matters as much as what goes in. A long question is mostly
 /// grammar, and removing it is the point; a short technical query is often one open-class word,
 /// so `type`, `file`, `line`, `list`, `code`, `time`, `date`, `data`, `json`, `http`, `test`,
-/// `work` and `docs` are never here. `name` is left out for the same reason (`domain name`,
-/// `name resolution`), and so are the words that are grammar in one sentence and the subject in
-/// another (`like`, `want`, `need`, `even`, `never`). Matching is on the whole run, so
-/// `makefile`, `throughput` and `burnout` are untouched by `make`, `through` and `out`.
-const CONTENT_STOPWORDS: [&str; 133] = [
+/// `work`, `docs` and `make` (GNU Make) are never here, nor is `may` (the month). `name` is left
+/// out for the same reason (`domain name`, `name resolution`), and so are the words that are
+/// grammar in one sentence and the subject in another (`like`, `want`, `need`, `even`, `never`).
+/// Closed-class three-letter grammar words that `THREE_CHAR_STOPWORDS` kept out (`did`, `she`,
+/// `him`, `out`, `now`, `off`, `own`, `few`, `nor`, `too`, `yet`) are filtered here so `query_terms`
+/// stays unchanged while `"When did X happen?"` never treats `"did"` as a subject. Matching is on
+/// the whole run, so `throughput` and `burnout` are untouched by `through` and `out`.
+const CONTENT_STOPWORDS: [&str; 143] = [
     "about", "above", "according", "across", "after", "again", "against", "along",
     "also", "although", "among", "another", "anyone", "anything", "around", "based",
     "because", "been", "before", "behind", "being", "below", "beneath", "beside",
-    "besides", "between", "beyond", "both", "called", "could", "despite", "does",
-    "doing", "done", "during", "each", "either", "every", "everyone", "everything",
+    "besides", "between", "beyond", "both", "called", "could", "despite", "did", "does",
+    "doing", "done", "during", "each", "either", "every", "everyone", "everything", "few",
     "first", "following", "from", "gave", "give", "have", "having", "here", "herself",
-    "himself", "into", "itself", "just", "know", "known", "last", "made", "make",
-    "many", "might", "more", "most", "much", "must", "myself", "named", "neither",
-    "only", "onto", "other", "others", "ourselves", "over", "same", "second", "shall",
-    "should", "since", "some", "someone", "something", "such", "take", "than", "that",
-    "their", "theirs", "them", "themselves", "then", "there", "these", "they", "third",
-    "this", "those", "though", "through", "throughout", "thus", "took", "toward",
-    "towards", "under", "until", "upon", "used", "using", "very", "were", "what",
-    "whatever", "when", "whenever", "where", "wherever", "whether", "which", "whichever",
-    "while", "whom", "whose", "will", "with", "within", "without", "would", "year", "years",
-    "your", "yours", "yourself", "yourselves",
+    "him", "himself", "into", "itself", "just", "know", "known", "last", "made",
+    "many", "might", "more", "most", "much", "must", "myself", "named", "neither", "nor",
+    "now", "off", "only", "onto", "other", "others", "ourselves", "out", "over", "own",
+    "same", "second", "shall", "she", "should", "since", "some", "someone", "something",
+    "such", "take", "than", "that", "their", "theirs", "them", "themselves", "then", "there",
+    "these", "they", "third", "this", "those", "though", "through", "throughout", "thus",
+    "too", "took", "toward", "towards", "under", "until", "upon", "used", "using", "very",
+    "were", "what", "whatever", "when", "whenever", "where", "wherever", "whether", "which",
+    "whichever", "while", "whom", "whose", "will", "with", "within", "without", "would",
+    "year", "years", "yet", "your", "yours", "yourself", "yourselves",
 ];
 
 /// The query's distinct terms, in the order they are written.
@@ -1330,8 +1333,8 @@ fn host_exact_subject(url: &str, words: &[String]) -> bool {
 }
 
 /// The exact-phrase bonus: capped at +2 so keyword-stuffed titles act as a tiebreak rather than
-/// overriding canonical documentation evidence. The pairs are content terms, so a question's
-/// grammar words cannot make a phrase out of two words that are not adjacent in it.
+/// overriding canonical documentation evidence. Pairs are drawn from content terms, so grammar
+/// words cannot earn a phrase bonus on their own.
 fn phrase_bonus(query: &str, row: &crate::row::Row) -> i32 {
     let words = content_terms(query);
     if words.len() < 2 {
@@ -1554,14 +1557,20 @@ fn is_long_question(query: &str) -> bool {
 }
 
 /// The upstream position prior for one row: the depth it came back at, read as a small additive
-/// prior on a long question.
+/// prior when the draw is a long question or a factual natural question with no documentation
+/// evidence in the draw.
 ///
-/// Gated four ways. It never applies to a short query ([`is_long_question`]); it never rewards a
-/// bare root (the front page of a platform is not the page, whatever place it came in), a row in
-/// a script the query cannot read, or a row that carries no content term at all: being returned
-/// first is not by itself evidence that a page is about the question.
-fn upstream_prior(query: &str, row: &crate::row::Row, pos: usize, cov: &Coverage) -> i32 {
-    if !is_long_question(query)
+/// Gated four ways. It never fires on a short technical query (where documentation evidence and
+/// lexical coverage are stronger); it never rewards a bare root, a row in a script the query
+/// cannot read, or a row that carries no content term at all.
+fn upstream_prior(
+    query: &str,
+    row: &crate::row::Row,
+    pos: usize,
+    cov: &Coverage,
+    allow: bool,
+) -> i32 {
+    if !allow
         || cov.total == 0
         || is_bare_root(&row.url)
         || script_mismatch(query, row)
@@ -1612,19 +1621,22 @@ where
     F: Fn(&crate::row::Row) -> i32,
 {
     let multi_term = query_terms(query).len() >= 2;
-    let per_host_limit = if is_natural_question(query) {
+    let per_host_limit = if is_long_question(query) {
         NATURAL_DIVERSITY_PER_HOST
     } else {
         DIVERSITY_PER_HOST
     };
     let has_deep = rows.iter().any(|r| !is_bare_root(&r.url));
     let has_clean = rows.iter().any(|r| !script_mismatch(query, r));
+    let has_doc_evidence = rows.iter().any(|r| rank_score(query, &r.url) > 0);
+    let allow_prior = upstream
+        && (is_long_question(query) || (is_natural_question(query) && !has_doc_evidence));
     let mut scored: Vec<(i32, crate::row::Row)> = Vec::with_capacity(rows.len());
     for (pos, row) in rows.into_iter().enumerate() {
         let cov = coverage(query, &row);
         let mut score = row_score_of(query, &row, &cov) + extra(&row);
-        if upstream {
-            score += upstream_prior(query, &row, pos, &cov);
+        if allow_prior {
+            score += upstream_prior(query, &row, pos, &cov, true);
         }
         scored.push((score, row));
     }
@@ -1668,6 +1680,21 @@ pub fn refine(query: &str, rows: Vec<crate::row::Row>, limit: usize) -> Vec<crat
     let rows = dedupe(rows);
     let rows = collapse_clones(query, rows);
     rank(query, rows).into_iter().take(limit).collect()
+}
+
+/// [`refine`] without the upstream position prior, for post-merge draws that append rows from
+/// additional sources after an already-ranked draw so the first source's order is not scored twice.
+pub fn refine_no_prior(
+    query: &str,
+    rows: Vec<crate::row::Row>,
+    limit: usize,
+) -> Vec<crate::row::Row> {
+    let rows = dedupe(rows);
+    let rows = collapse_clones(query, rows);
+    rank_with(query, rows, |_| 0)
+        .into_iter()
+        .take(limit)
+        .collect()
 }
 
 /// A scraped engine can serve an unrelated cached page. Refuse to pass that off as a hit.
@@ -3180,10 +3207,10 @@ mod tests {
         // and a row that carries no content term collects no prior at all
         let empty =
             crate::row::Row::raw("Sign in to your account", "https://example.org/login", "");
-        assert_eq!(upstream_prior(q, &empty, 0, &coverage(q, &empty)), 0);
+        assert_eq!(upstream_prior(q, &empty, 0, &coverage(q, &empty), true), 0);
         // nor does a bare root, however early the engines placed it
         let root = crate::row::Row::raw("Kestrel", "https://kestrel.example/", "the bridge");
-        assert_eq!(upstream_prior(q, &root, 0, &coverage(q, &root)), 0);
+        assert_eq!(upstream_prior(q, &root, 0, &coverage(q, &root), true), 0);
     }
 
     #[test]
@@ -3263,5 +3290,85 @@ mod tests {
         // and the old substrings still decide a short query
         let hit = vec![crate::row::Row::raw("Called", "https://example.org/b", "what it was")];
         assert!(related("called during", &hit));
+    }
+
+    #[test]
+    fn short_question_mark_query_keeps_two_per_host() {
+        let mut rows = Vec::new();
+        for i in 1..=4 {
+            rows.push(crate::row::Row::raw(
+                &format!("Django migrations guide {}", i),
+                &format!("https://blog.example/migrations/{}", i),
+                "django migrations",
+            ));
+        }
+        rows.push(crate::row::Row::raw(
+            "Django migrations notes",
+            "https://other.example/migrations",
+            "django migrations",
+        ));
+        assert_eq!(
+            urls(&rank("django migrations?", rows)),
+            vec![
+                "https://blog.example/migrations/1",
+                "https://blog.example/migrations/2",
+                "https://other.example/migrations",
+                "https://blog.example/migrations/3",
+                "https://blog.example/migrations/4",
+            ]
+        );
+    }
+
+    #[test]
+    fn three_char_grammar_words_do_not_leak_into_content_terms_or_on_topic() {
+        let q = "When did she leave out her own notes?";
+        let terms = content_terms(q);
+        for stop in ["did", "she", "out", "own"] {
+            assert!(!terms.iter().any(|t| t == stop), "stopword leaked: {}", stop);
+        }
+        assert!(terms.iter().any(|t| t == "leave"));
+        assert!(terms.iter().any(|t| t == "notes"));
+        let unrelated = vec![crate::row::Row::raw(
+            "Candidate review",
+            "https://example.org/candidate",
+            "Additional details did not match anything else",
+        )];
+        assert!(on_topic(q, &unrelated).is_empty());
+    }
+
+    #[test]
+    fn make_and_may_stay_content_terms_and_keep_on_topic_drops_stopword_only_rows() {
+        let make_terms = content_terms("make phony target");
+        assert!(make_terms.iter().any(|t| t == "make"));
+        let may_terms = content_terms("what happened in may 1995?");
+        assert!(may_terms.iter().any(|t| t == "may"));
+        let rows = vec![
+            crate::row::Row::raw("Noise", "https://example.org/n", "that which were from with"),
+            crate::row::Row::raw("Real", "https://example.org/r", "the bridge collapsed in 1995"),
+        ];
+        let kept = keep_on_topic("which bridge collapsed that year?", rows);
+        assert_eq!(urls(&kept), vec!["https://example.org/r"]);
+    }
+
+    #[test]
+    fn short_factual_question_without_docs_evidence_keeps_upstream_rank() {
+        let q = "Who invented the blue LED?";
+        let rows = vec![
+            crate::row::Row::raw(
+                "Shuji Nakamura",
+                "https://en.wikipedia.org/wiki/Shuji_Nakamura",
+                "Nobel laureate who invented the blue LED.",
+            ),
+            crate::row::Row::raw("Electronics history", "https://hist.example/a", "lighting"),
+            crate::row::Row::raw("Optics overview", "https://opt.example/b", "semiconductors"),
+            crate::row::Row::raw(
+                "Blue LED history",
+                "https://blog.example/blue-led-history",
+                "How the blue LED was invented.",
+            ),
+        ];
+        // No docs host in the draw, so the natural factual question preserves upstream rank 1
+        // over a later page that merely repeats two words of the question in its title.
+        assert_eq!(urls(&rank(q, rows))[0], "https://en.wikipedia.org/wiki/Shuji_Nakamura");
     }
 }
