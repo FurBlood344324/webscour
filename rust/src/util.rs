@@ -126,7 +126,7 @@ pub fn words3(query: &str) -> Vec<String> {
 /// question mark, or it is seven words or longer.
 ///
 /// The two shapes are read differently below. A short query names the words a page is expected
-/// to carry, so a term in its title or its url is the evidence. A long question names a fact to
+/// to carry, so a term in its title or its url is the evidence. A question names a fact to
 /// find, and the page answering it is often the answer entity itself: its title and url are the
 /// name of the thing, and the words of the question are in the text around the link.
 pub fn is_natural_question(query: &str) -> bool {
@@ -1214,7 +1214,7 @@ const THREE_CHAR_STOPWORDS: [&str; 24] = [
 /// because a three-character run has to clear a different bar: `aws`, `sql` and `gpu` are worth
 /// keeping, so that list stays the length it is.
 ///
-/// What stays out of this table matters as much as what goes in. A long question is mostly
+/// What stays out of this table matters as much as what goes in. A question is mostly
 /// grammar, and removing it is the point; a short technical query is often one open-class word,
 /// so `type`, `file`, `line`, `list`, `code`, `time`, `date`, `data`, `json`, `http`, `test`,
 /// `work`, `docs` and `make` (GNU Make) are never here, nor is `may` (the month). `name` is left
@@ -1336,7 +1336,7 @@ fn term_matches(blob: &str, word: &str) -> bool {
 /// The coverage of a row: distinct content terms in the title or the url (strong), and distinct
 /// content terms anywhere at all (total).
 ///
-/// The content terms, not every term: a long question's grammar words are in every page on the
+/// The content terms, not every term: a natural question's grammar words are in every page on the
 /// topic and in a great many pages off it, so counting them made a verbose unrelated page look
 /// like a full answer. A row keeps its own coverage contract though: the bands are the same
 /// strong and total, and `distinct` is what the question asked for.
@@ -1529,7 +1529,7 @@ fn mirror_penalty(query: &str, row: &crate::row::Row) -> i32 {
 /// bare root, a script the query cannot read, or a row with no query term at all collects
 /// nothing.
 ///
-/// The gate reads the question's shape. On a long natural question the answering page is often
+/// The gate reads the question's shape. On a natural question the answering page is often
 /// named differently from the words that ask for it (`Michelangelo` answers a question about a
 /// painted ceiling) or spells the name correctly where the question misspells it, so agreement
 /// between engines is the evidence and a title hit is not required: any content term anywhere in
@@ -1564,14 +1564,18 @@ fn consensus_bonus(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
 /// turn up somewhere in one page's snippet, and uncapped that band grows with the question until
 /// a verbose page that mentions everything overtakes the page the question is about. Four points
 /// is the whole of what a snippet is worth on a keyword query: two title or url terms outrank any
-/// amount of prose.
+/// amount of prose, and a question's own band caps it lower still.
 ///
-/// A long question ([`is_long_question`]) is scored by its own bands, because on prose the
-/// lexical heuristics below stop measuring the subject and start measuring vocabulary. Both
-/// coverage bands are capped (`LONG_STRONG_CAP`, `LONG_WEAK_CAP`), so a page that stuffs six
-/// question words into its title is worth no more than one that carries two, and the host and
-/// path heuristics are off except for the one case they were written for: a documentation host
-/// that also carries a query term. See [`row_score_of`].
+/// A natural question is scored by the band it falls in ([`question_band`]), because on prose the
+/// lexical heuristics below stop measuring the subject and start measuring vocabulary.
+///
+/// A medium question, five to seven content terms, still names one subject and is answered by a
+/// page about it, so its title band stays open to four terms and it keeps the exact-phrase
+/// tiebreak and the documentation guard. A long question, eight content terms and up, names
+/// nothing a single page can carry: both coverage bands are capped (`LONG_STRONG_CAP`,
+/// `LONG_WEAK_CAP`), so a page that stuffs six question words into its title is worth no more than
+/// one that carries two, and the host and path heuristics are off except for the one case they
+/// were written for: a documentation host that also carries a query term. See [`row_score_of`].
 pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
     let cov = coverage(query, row);
     row_score_of(query, row, &cov)
@@ -1580,25 +1584,34 @@ pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
 /// [`row_score`] against a coverage the caller already computed, so [`rank_inner`] and the tests
 /// read the same numbers without measuring the row twice.
 fn row_score_of(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
-    let (coverage_pts, doc_pts, exact_bonus, phrase_pts) = if is_long_question(query) {
-        let strong_pts = (cov.strong as i32).min(LONG_STRONG_CAP) * 2;
-        let weak_pts = ((cov.total - cov.strong) as i32).min(LONG_WEAK_CAP);
-        (strong_pts + weak_pts, long_doc_pts(query, row, cov), 0, 0)
-    } else {
-        let weak_pts = ((cov.total - cov.strong) as i32).min(WEAK_BAND_CAP);
-        let coverage_pts = (cov.strong as i32) * 2 + weak_pts;
-        let raw_doc = rank_score(query, &row.url);
-        let gated = cov.distinct >= 2 && cov.total <= 1 && raw_doc > 0;
-        let doc_pts = if gated { raw_doc.min(2) } else { raw_doc * 2 };
-        let exact_bonus = if !gated
-            && !comparison_intent(query)
-            && host_exact_subject(&row.url, &content_terms(query))
-        {
-            3
-        } else {
-            0
-        };
-        (coverage_pts, doc_pts, exact_bonus, phrase_bonus(query, row))
+    let (coverage_pts, doc_pts, exact_bonus, phrase_pts) = match question_band(query) {
+        QuestionBand::Long => {
+            let strong_pts = (cov.strong as i32).min(LONG_STRONG_CAP) * 2;
+            let weak_pts = ((cov.total - cov.strong) as i32).min(LONG_WEAK_CAP);
+            (strong_pts + weak_pts, long_doc_pts(query, row, cov), 0, 0)
+        }
+        QuestionBand::Medium => {
+            let strong_pts = (cov.strong as i32).min(MEDIUM_STRONG_CAP) * 2;
+            let weak_pts = ((cov.total - cov.strong) as i32).min(MEDIUM_WEAK_CAP);
+            let coverage_pts = strong_pts + weak_pts;
+            (coverage_pts, long_doc_pts(query, row, cov), 0, phrase_bonus(query, row))
+        }
+        QuestionBand::Short => {
+            let weak_pts = ((cov.total - cov.strong) as i32).min(WEAK_BAND_CAP);
+            let coverage_pts = (cov.strong as i32) * 2 + weak_pts;
+            let raw_doc = rank_score(query, &row.url);
+            let gated = cov.distinct >= 2 && cov.total <= 1 && raw_doc > 0;
+            let doc_pts = if gated { raw_doc.min(2) } else { raw_doc * 2 };
+            let exact_bonus = if !gated
+                && !comparison_intent(query)
+                && host_exact_subject(&row.url, &content_terms(query))
+            {
+                3
+            } else {
+                0
+            };
+            (coverage_pts, doc_pts, exact_bonus, phrase_bonus(query, row))
+        }
     };
     coverage_pts
         + doc_pts
@@ -1611,9 +1624,9 @@ fn row_score_of(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
         + script_penalty(query, row)
 }
 
-/// The documentation evidence a long question is allowed to read: two points, and only from the
-/// host prefix, and only on a row that also carries a query term in its title or url, and only
-/// when the question is not asking for a verdict.
+/// The documentation evidence a natural question in the medium or the long band is allowed to
+/// read: two points, and only from the host prefix, and only on a row that also carries a query
+/// term in its title or url, and only when the question is not asking for a verdict.
 ///
 /// The rest of `evidence_score` is off here on purpose. A prose question names five to twenty
 /// ordinary words, so some domain or some repository path will begin with one of them by
@@ -1664,49 +1677,101 @@ const LONG_STRONG_CAP: i32 = 2;
 /// question the prose repeats.
 const LONG_WEAK_CAP: i32 = 2;
 
+/// How many of a medium question's terms a title or url can be credited with: four, at two points
+/// each. A focused question of five to seven content terms is legitimately answered by a headline
+/// that matches three or four of them plus a bigram of the rest, so the band stays open that far
+/// and closes there, where a stuffed title would otherwise collect the whole question.
+const MEDIUM_STRONG_CAP: i32 = 4;
+
+/// The most a medium question's snippet matches are worth: three points. Above the keyword cap,
+/// because a medium question still names a subject its prose can carry, and below the long cap,
+/// because the tail of a sentence a page merely mentions is worth less than a title hit.
+const MEDIUM_WEAK_CAP: i32 = 3;
+
 /// How many top rows one host may hold before the other hosts in the draw get their turn.
 pub const DIVERSITY_PER_HOST: usize = 2;
 
 /// The same limit on a long natural question. A multi-hop question asks about three or four
 /// entities, and the encyclopedia that answers it answers all of them from one host: with the
 /// short-query limit of two, the third and the fourth article it needs would fall into the
-/// overflow tier behind every other host in the draw.
+/// overflow tier behind every other host in the draw. A medium question keeps the short limit:
+/// five to seven content terms name one subject, so a host that fills the first page of results
+/// with it is crowding the draw rather than answering it.
 pub const NATURAL_DIVERSITY_PER_HOST: usize = 4;
 
 /// How much the engine order is worth for a row at a given depth of the draw: the page the
 /// engines agreed on first, then the ones behind it.
 ///
-/// A short question reads `UPSTREAM_PRIOR`: five rows, because a short draw is settled by lexical
-/// coverage and the engine order is only the tiebreak the stable sort makes it. A long question
-/// reads `LONG_UPSTREAM_PRIOR`, which is deeper and heavier on purpose: there, no page carries the
-/// question, the lexical bands are capped, and the engine order is the only signal left that has
-/// seen the whole question.
+/// A short query reads `UPSTREAM_PRIOR`: five rows, because a short draw is settled by lexical
+/// coverage and the engine order is only the tiebreak the stable sort makes it. A medium question
+/// reads `MEDIUM_UPSTREAM_PRIOR` and a long question `LONG_UPSTREAM_PRIOR`: the deeper the
+/// question, the less of it any page carries, and the more of the answer is the order the engines
+/// returned.
 const UPSTREAM_PRIOR: [i32; 5] = [4, 3, 2, 1, 1];
+
+/// The engine order on a medium question: the first seven rows of the draw, starting below the
+/// long table because the lexical bands still carry most of the decision here.
+const MEDIUM_UPSTREAM_PRIOR: [i32; 7] = [6, 5, 4, 3, 2, 2, 1];
 
 /// The engine order on a long question: the first ten rows of the draw, falling off to one point
 /// and then to nothing.
 const LONG_UPSTREAM_PRIOR: [i32; 10] = [10, 8, 7, 6, 5, 4, 3, 2, 2, 1];
 
-/// At least this many content words make a question one that no page can carry whole.
-const LONG_QUESTION_TERMS: usize = 5;
+/// At least this many content words make a question a medium one: the shallowest band in which a
+/// page has to be about more than the words that ask the question, while a headline can still
+/// carry most of what it asks for.
+const MEDIUM_QUESTION_TERMS: usize = 5;
 
-/// A question whose content terms are too many for any one page to match.
+/// At least this many content words make a question one that no page can carry whole.
+const LONG_QUESTION_TERMS: usize = 8;
+
+/// The three depths of a natural question, as the bands they are scored with.
 ///
-/// Both halves matter. A long question is one no page covers (`content_terms` and up), and it has
-/// to read as a question, because the prior below is the engine's confidence replacing a lexical
-/// band that cannot exist. A short query keeps its documented evidence weights untouched: there,
-/// coverage is the better signal, and a prior large enough to matter would let an engine's first
-/// guess outrank a documentation page that carries the query in its own url.
+/// `Short` is not only a short question: it is every query that is not read as a question at all,
+/// because the keyword scoring is the one tuned for those.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum QuestionBand {
+    Short,
+    Medium,
+    Long,
+}
+
+/// Which band a query is scored in.
+///
+/// Both halves matter. The query has to read as a question ([`is_natural_question`]), because the
+/// prior below is the engine's confidence replacing a lexical band that cannot exist. The band is
+/// then the number of content terms the question carries. Under five, coverage is the better
+/// signal and a prior large enough to matter would let an engine's first guess outrank a
+/// documentation page that carries the query in its own url. From five to seven the question
+/// names one subject and expects a page about it. From eight up no page carries the question, so
+/// the coverage bands are capped and the engine order is the signal that has seen all of it.
+fn question_band(query: &str) -> QuestionBand {
+    if !is_natural_question(query) {
+        return QuestionBand::Short;
+    }
+    let terms = content_terms(query).len();
+    if terms >= LONG_QUESTION_TERMS {
+        QuestionBand::Long
+    } else if terms >= MEDIUM_QUESTION_TERMS {
+        QuestionBand::Medium
+    } else {
+        QuestionBand::Short
+    }
+}
+
+/// The `Long` band of [`question_band`], spelled for the tests that assert which band a question
+/// lands in. The production paths match on the band itself, so this is a test-side predicate.
+#[cfg(test)]
 fn is_long_question(query: &str) -> bool {
-    is_natural_question(query) && content_terms(query).len() >= LONG_QUESTION_TERMS
+    matches!(question_band(query), QuestionBand::Long)
 }
 
 /// The upstream position prior for one row: the depth it came back at, read as an additive prior
-/// when the draw is a long question or a factual natural question with no documentation evidence
-/// in the draw.
+/// when the draw is a natural question and the caller allows it.
 ///
-/// Gated four ways. It never fires on a short technical query (where documentation evidence and
-/// lexical coverage are stronger); it never rewards a bare root, a row in a script the query
+/// The table is the question's band: five rows for a short query, seven for a medium question and
+/// ten for a long one. It never fires on a short technical query (where documentation evidence
+/// and lexical coverage are stronger); it never rewards a bare root, a row in a script the query
 /// cannot read, or a row that carries no content term at all.
 fn upstream_prior(
     query: &str,
@@ -1722,10 +1787,11 @@ fn upstream_prior(
     {
         return 0;
     }
-    if is_long_question(query) {
-        return LONG_UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0);
+    match question_band(query) {
+        QuestionBand::Long => LONG_UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0),
+        QuestionBand::Medium => MEDIUM_UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0),
+        QuestionBand::Short => UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0),
     }
-    UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0)
 }
 
 /// Rank a draw by additive hybrid score (lexical coverage + coverage-gated documentation
@@ -1735,8 +1801,8 @@ fn upstream_prior(
 /// The sort is stable, so a draw with nothing to say about itself keeps the order the engine
 /// gave, and the three tiers are stable as well.
 ///
-/// The draw's own order is worth something more than that on a long question: see
-/// `is_long_question`. On a short query it is only the tiebreak a stable sort makes it.
+/// The draw's own order is worth something more than that on a natural question: see
+/// [`question_band`]. On a short query it is only the tiebreak a stable sort makes it.
 pub fn rank(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
     rank_inner(query, rows, |_| 0, true)
 }
@@ -1769,7 +1835,8 @@ where
     F: Fn(&crate::row::Row) -> i32,
 {
     let multi_term = query_terms(query).len() >= 2;
-    let per_host_limit = if is_long_question(query) {
+    let band = question_band(query);
+    let per_host_limit = if band == QuestionBand::Long {
         NATURAL_DIVERSITY_PER_HOST
     } else {
         DIVERSITY_PER_HOST
@@ -1778,7 +1845,7 @@ where
     let has_clean = rows.iter().any(|r| !script_mismatch(query, r));
     let has_doc_evidence = rows.iter().any(|r| rank_score(query, &r.url) > 0);
     let allow_prior = upstream
-        && (is_long_question(query) || (is_natural_question(query) && !has_doc_evidence));
+        && (band != QuestionBand::Short || (is_natural_question(query) && !has_doc_evidence));
     let mut scored: Vec<(i32, crate::row::Row)> = Vec::with_capacity(rows.len());
     for (pos, row) in rows.into_iter().enumerate() {
         let cov = coverage(query, &row);
@@ -1848,8 +1915,8 @@ pub fn refine_no_prior(
 /// A scraped engine can serve an unrelated cached page. Refuse to pass that off as a hit.
 ///
 /// The terms are content terms on the four-character band: a page that repeats `that`, `with` or
-/// `were` says nothing about what the question asked, and on a long question those words are the
-/// ones a cache would share with anything.
+/// `were` says nothing about what the question asked, and on a natural question those words are
+/// the ones a cache would share with anything.
 pub fn related(query: &str, results: &[crate::row::Row]) -> bool {
     let ts = content_words(query);
     if ts.is_empty() {
@@ -3256,7 +3323,153 @@ mod tests {
     }
 
     #[test]
-    fn a_long_question_reads_the_snippet_and_a_short_query_does_not() {
+    fn the_question_band_is_read_from_the_content_terms_and_the_question_shape() {
+        // Four content terms under a question mark: a short question, scored as a keyword query
+        let four = "which engineer designed the kestrel bridge?";
+        assert!(is_natural_question(four));
+        assert_eq!(content_terms(four).len(), 4);
+        assert_eq!(question_band(four), QuestionBand::Short);
+        // Five to seven: a medium question, where a page is expected to be about one subject
+        let five = "which engineer designed the kestrel bridge that opened";
+        assert_eq!(content_terms(five).len(), 5);
+        assert_eq!(question_band(five), QuestionBand::Medium);
+        let six = "which engineer designed the kestrel bridge that opened in 1937";
+        assert_eq!(content_terms(six).len(), 6);
+        assert_eq!(question_band(six), QuestionBand::Medium);
+        let seven = "which poet wrote the poem about the south station in the city during the war";
+        assert_eq!(content_terms(seven).len(), 7);
+        assert_eq!(question_band(seven), QuestionBand::Medium);
+        // Eight and up: a long question, where no page carries the question whole
+        let eight = "which engineer designed the bridge that carries the road across the river and opened in 1937";
+        assert_eq!(content_terms(eight).len(), 8);
+        assert_eq!(question_band(eight), QuestionBand::Long);
+        let nine = "which three treaties were signed at the peace conference that ended the war in the same european city";
+        assert_eq!(content_terms(nine).len(), 9);
+        assert_eq!(question_band(nine), QuestionBand::Long);
+        assert!(is_long_question(nine));
+        // Nine content terms are not a long question when the query does not read as one: the
+        // bands belong to the question, and a keyword query keeps the scoring tuned for it
+        let keywords = "alpha,bravo,charlie,delta echo foxtrot golf hotel india";
+        assert_eq!(content_terms(keywords).len(), 9);
+        assert!(!is_natural_question(keywords));
+        assert_eq!(question_band(keywords), QuestionBand::Short);
+    }
+
+    #[test]
+    fn a_medium_question_promotes_the_exact_headline_and_caps_a_stuffed_one() {
+        let q = "which engineer designed the kestrel bridge that opened in 1937";
+        assert_eq!(question_band(q), QuestionBand::Medium);
+        // An exact headline at four: four question terms and the bigram the question asks in
+        let article = crate::row::Row::raw(
+            "Engineer designed the Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "the span opened in 1937",
+        )
+        .with_engines(vec!["brave".into(), "bing".into()]);
+        // The row the engine put first: one title term, one snippet term, nothing else
+        let generic = crate::row::Row::raw(
+            "Kestrel news",
+            "https://news.example/kestrel",
+            "the engineer notes",
+        );
+        let article_cov = coverage(q, &article);
+        let generic_cov = coverage(q, &generic);
+        assert_eq!((article_cov.strong, article_cov.total), (4, 6));
+        assert_eq!((generic_cov.strong, generic_cov.total), (1, 2));
+        assert!(
+            row_score(q, &article) > row_score(q, &generic),
+            "the exact headline lost to the row the engine happened to put first"
+        );
+        let filler = |i: usize| {
+            crate::row::Row::raw(
+                &format!("About us {}", i),
+                &format!("https://example{}.org/about", i),
+                "",
+            )
+        };
+        let rows = vec![generic, filler(1), filler(2), filler(3), article.clone()];
+        assert_eq!(urls(&rank(q, rows))[0], article.url.as_str());
+        // The band is a cap, not a count: a fifth stuffed term is worth nothing more than the four
+        let stuffed_four = crate::row::Row::raw(
+            "Engineer designed kestrel bridge",
+            "https://blog.example/four",
+            "",
+        );
+        let stuffed_six = crate::row::Row::raw(
+            "Engineer designed kestrel bridge opened 1937",
+            "https://blog.example/six",
+            "",
+        );
+        assert_eq!(coverage(q, &stuffed_four).strong, 4);
+        assert_eq!(coverage(q, &stuffed_six).strong, 6);
+        assert_eq!(row_score(q, &stuffed_four), row_score(q, &stuffed_six));
+    }
+
+    #[test]
+    fn a_medium_question_protects_the_entity_page_and_the_documentation_guard() {
+        let q = "which poet wrote the poem about the south station in the city during the war";
+        assert_eq!(question_band(q), QuestionBand::Medium);
+        // At the top of the draw: a concise page about the thing, one title term, one snippet
+        // term, and two engines agreeing on it
+        let entity = crate::row::Row::raw(
+            "The poem",
+            "https://encyclopaedia.example/wiki/Poem",
+            "a poet",
+        )
+        .with_engines(vec!["brave".into(), "bing".into()]);
+        // At five: a blog that carries one term in its path and five more in its prose
+        let stuffed = crate::row::Row::raw(
+            "Notes",
+            "https://blog.example/poem",
+            "poet wrote about the south station city",
+        );
+        let entity_cov = coverage(q, &entity);
+        let stuffed_cov = coverage(q, &stuffed);
+        assert_eq!((entity_cov.strong, entity_cov.total), (1, 2));
+        assert_eq!((stuffed_cov.strong, stuffed_cov.total), (1, 6));
+        // On the lexical score alone the prose page is one point ahead: five unearned snippet
+        // terms are worth three, not five. The engine order carries the rest of the decision.
+        assert_eq!(row_score(q, &stuffed), row_score(q, &entity) + 1);
+        let filler = |i: usize| {
+            crate::row::Row::raw(
+                &format!("About us {}", i),
+                &format!("https://example{}.org/about", i),
+                "",
+            )
+        };
+        let mut rows = vec![entity.clone()];
+        for i in 1..=4 {
+            rows.push(filler(i));
+        }
+        rows.push(stuffed);
+        assert_eq!(urls(&rank(q, rows))[0], entity.url.as_str());
+        // The birthday problem: a host or a path that shares a household word with the question
+        // is not documentation, and it does not switch the prior off either
+        let row = |host: &str, path: &str| {
+            crate::row::Row::raw(
+                "Poem of the south",
+                &format!("https://{}{}", host, path),
+                "the poem was written during the war in the city",
+            )
+        };
+        let neutral = row("example.org", "/notes/1");
+        assert_eq!(row_score(q, &neutral), row_score(q, &row("example.org", "/guide/1")));
+        assert_eq!(row_score(q, &neutral), row_score(q, &row("poemhub.example", "/notes/1")));
+        let guide = row("example.org", "/guide/1");
+        assert_eq!(
+            upstream_prior(q, &guide, 0, &coverage(q, &guide), true),
+            MEDIUM_UPSTREAM_PRIOR[0],
+            "a documentation-shaped path switched the prior off"
+        );
+        // The one documentation mark the band keeps: a docs host on a row that carries a term
+        assert_eq!(
+            row_score(q, &row("docs.example.org", "/notes/1")),
+            row_score(q, &neutral) + 2
+        );
+    }
+
+    #[test]
+    fn a_natural_question_reads_the_snippet_and_a_short_query_does_not() {
         let question = "which composer wrote the opera that opened the season at the theatre in 1898";
         assert!(is_natural_question(question));
         // the answering page is the answer entity: its title and url are the name of the thing,
@@ -3401,9 +3614,14 @@ mod tests {
     }
 
     #[test]
-    fn a_long_question_keeps_four_articles_of_one_host_and_a_short_one_keeps_two() {
-        let q = "which three treaties were signed at the conference that ended the war in the same city";
-        assert!(is_long_question(q));
+    fn a_long_question_keeps_four_articles_of_one_host_while_a_medium_and_a_short_one_keep_two() {
+        let long = "which three treaties were signed at the peace conference that ended the war in the same european city";
+        assert!(is_long_question(long));
+        // Five to seven content terms: one subject, so a host that fills the first page of the draw
+        // with it is crowding the other hosts rather than answering a multi-hop question
+        let medium = "which treaties were signed at the conference that ended the war";
+        assert_eq!(content_terms(medium).len(), 5);
+        assert_eq!(question_band(medium), QuestionBand::Medium);
         let mut rows = Vec::new();
         for i in 1..=4 {
             rows.push(crate::row::Row::raw(
@@ -3416,7 +3634,7 @@ mod tests {
         // a multi-hop question asks about three or four entities, and one encyclopedia answers
         // all of them: every article it needs stays in the primary tier
         assert_eq!(
-            urls(&rank(q, rows.clone())),
+            urls(&rank(long, rows.clone())),
             vec![
                 "https://one.example/treaty/1",
                 "https://one.example/treaty/2",
@@ -3425,7 +3643,17 @@ mod tests {
                 "https://two.example/notes",
             ]
         );
-        // the short-query limit is untouched at two
+        // the medium and the short limit stay at two
+        assert_eq!(
+            urls(&rank(medium, rows.clone())),
+            vec![
+                "https://one.example/treaty/1",
+                "https://one.example/treaty/2",
+                "https://two.example/notes",
+                "https://one.example/treaty/3",
+                "https://one.example/treaty/4",
+            ]
+        );
         assert_eq!(
             urls(&rank("treaty conference", rows)),
             vec![
@@ -3439,7 +3667,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_question_is_not_related_to_a_page_that_only_repeats_its_grammar() {
+    fn a_natural_question_is_not_related_to_a_page_that_only_repeats_its_grammar() {
         let q = "what is that which they were being called during the first years of the conflict";
         let page = vec![crate::row::Row::raw(
             "Team",
@@ -3595,7 +3823,7 @@ mod tests {
 
     #[test]
     fn a_long_question_does_not_read_a_household_word_in_the_host_or_the_path() {
-        let q = "which poet wrote the poem about the south station in the city during the war";
+        let q = "which poet wrote the poem about the south station in the city during the war in 1915";
         assert!(is_long_question(q));
         let row = |host: &str, path: &str| {
             crate::row::Row::raw(
@@ -3692,6 +3920,18 @@ mod tests {
         assert_eq!(prior(long, &long_row, 5), 4);
         assert_eq!(prior(long, &long_row, 9), 1);
         assert_eq!(prior(long, &long_row, 10), 0, "the prior stops at ten rows");
+        // a medium question reads the seven-row table, one step shallower
+        let medium = "which engineer designed the kestrel bridge that opened in 1937";
+        assert_eq!(question_band(medium), QuestionBand::Medium);
+        let medium_row = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "the span was opened",
+        );
+        assert_eq!(prior(medium, &medium_row, 0), 6);
+        assert_eq!(prior(medium, &medium_row, 4), 2);
+        assert_eq!(prior(medium, &medium_row, 6), 1);
+        assert_eq!(prior(medium, &medium_row, 7), 0, "the prior stops at seven rows");
         // a short factual question keeps the five-row table
         let short = "Who invented the blue LED?";
         assert!(is_natural_question(short) && !is_long_question(short));
@@ -3768,7 +4008,9 @@ mod tests {
     #[test]
     fn a_weak_answer_at_the_top_still_loses_to_a_stronger_row_behind_it() {
         let q = "which poet wrote the poem about the south station in the city during the war";
-        assert!(is_long_question(q));
+        // seven content terms: a medium question, where the title band is open to four terms and
+        // the prior is worth six at the top of the draw
+        assert_eq!(question_band(q), QuestionBand::Medium);
         // Position 0, one engine, one snippet term: the prior alone is not the answer.
         let weak = crate::row::Row::raw(
             "A sonnet",
@@ -3810,7 +4052,7 @@ mod tests {
     #[test]
     fn a_natural_question_earns_consensus_for_an_answer_entity_it_cannot_spell() {
         let q = "who painted the ceiling of the chapel that the pope commissioned in 1512";
-        assert!(is_long_question(q));
+        assert_eq!(question_band(q), QuestionBand::Medium);
         let row = |engines: &[&str]| {
             crate::row::Row::raw(
                 "Michelangelo",
