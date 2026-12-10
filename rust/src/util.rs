@@ -136,6 +136,55 @@ pub fn is_natural_question(query: &str) -> bool {
 /// Where a query stops being a keyword phrase and starts being a question.
 const NATURAL_QUESTION_WORDS: usize = 7;
 
+/// A lowercased copy of `s` with the common Latin diacritics folded to their base ASCII letter.
+///
+/// A title or a snippet is written the way its language writes it (`Weekly Shōnen Jump`,
+/// `Montréal`, `Dvořák`), while a query is typed on an ASCII keyboard. Folding both sides of the
+/// comparison is what lets `shonen`, `montreal` and `dvorak` find those rows. Everything that is
+/// not a diacritic is lowercased and otherwise left alone, so a Hangul or Cyrillic row keeps the
+/// characters [`script_mismatch`] reads, and a combining mark survives as itself.
+///
+/// This is a text-folding helper, not a transliteration: `ß` is the one accepted expansion, and
+/// `æ`, `œ` and `þ` stay as they are because they name a letter rather than decor a Latin one.
+pub fn fold_latin_diacritics(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        for low in ch.to_lowercase() {
+            match base_letter(low) {
+                Some(base) => out.push_str(base),
+                None => out.push(low),
+            }
+        }
+    }
+    out
+}
+
+/// The ASCII spelling of one lowercased diacritic, or `None` when the character carries no mark
+/// this helper folds.
+fn base_letter(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' => "a",
+        'é' | 'è' | 'ê' | 'ë' | 'ē' => "e",
+        'í' | 'ì' | 'î' | 'ï' | 'ī' | 'ı' => "i",
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' => "o",
+        'ú' | 'ù' | 'û' | 'ü' | 'ū' => "u",
+        'ý' | 'ÿ' => "y",
+        'ñ' => "n",
+        'ç' | 'ć' | 'č' => "c",
+        'ş' | 'ś' | 'š' => "s",
+        'ğ' => "g",
+        'ž' | 'ź' | 'ż' => "z",
+        'ł' => "l",
+        'ř' => "r",
+        'ď' | 'đ' => "d",
+        'ť' => "t",
+        'ň' => "n",
+        'ů' => "u",
+        'ß' => "ss",
+        _ => return None,
+    })
+}
+
 /// Same criterion as `related` and the acceptance test, read for the query's shape.
 ///
 /// A short keyword query: a term in the title or the url, and a snippet match alone is not
@@ -156,10 +205,10 @@ pub fn on_topic(query: &str, rows: &[crate::row::Row]) -> Vec<crate::row::Row> {
     }
     rows.iter()
         .filter(|r| {
-            let title = r.title.to_lowercase();
-            let url = r.url.to_lowercase();
+            let title = fold_latin_diacritics(&r.title);
+            let url = fold_latin_diacritics(&r.url);
             if natural {
-                let snippet = r.snippet.to_lowercase();
+                let snippet = fold_latin_diacritics(&r.snippet);
                 words.iter().any(|w| {
                     term_matches(&title, w)
                         || term_matches(&url, w)
@@ -1291,9 +1340,9 @@ pub fn coverage(query: &str, row: &crate::row::Row) -> Coverage {
     if words.is_empty() {
         return Coverage::default();
     }
-    let title = row.title.to_lowercase();
-    let url = format!("{} {}", host_of(&row.url), path_of(&row.url));
-    let snippet = row.snippet.to_lowercase();
+    let title = fold_latin_diacritics(&row.title);
+    let url = fold_latin_diacritics(&format!("{} {}", host_of(&row.url), path_of(&row.url)));
+    let snippet = fold_latin_diacritics(&row.snippet);
     let mut strong = 0;
     let mut total = 0;
     for word in &words {
@@ -1472,10 +1521,22 @@ fn mirror_penalty(query: &str, row: &crate::row::Row) -> i32 {
 /// The consensus bonus: independent engines that return the exact same deep url are evidence
 /// that the row is the page, not one engine's guess. Capped at +2 (one engine is the baseline,
 /// two agree, three or more agree), deduplicating blank or repeated engine names, and gated: a
-/// bare root, a script the query cannot read, or a row with no query term in its title or url
-/// collects nothing.
+/// bare root, a script the query cannot read, or a row with no query term at all collects
+/// nothing.
+///
+/// The gate reads the question's shape. On a long natural question the answering page is often
+/// named differently from the words that ask for it (`Michelangelo` answers a question about a
+/// painted ceiling) or spells the name correctly where the question misspells it, so agreement
+/// between engines is the evidence and a title hit is not required: any content term anywhere in
+/// the row opens the gate. A short query is still read as a bag of keywords, where a snippet hit
+/// alone has never been evidence of subject.
 fn consensus_bonus(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
-    if is_bare_root(&row.url) || script_mismatch(query, row) || cov.strong == 0 {
+    let gate = if is_natural_question(query) {
+        cov.total == 0
+    } else {
+        cov.strong == 0
+    };
+    if is_bare_root(&row.url) || script_mismatch(query, row) || gate {
         return 0;
     }
     let mut distinct: Vec<&str> = Vec::new();
@@ -1491,13 +1552,21 @@ fn consensus_bonus(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
 /// Everything a row is worth in one additive score: lexical term coverage (`2 * strong + weak`,
 /// with `weak` capped at 4), coverage-gated documentation evidence (`rank_score * 2`, gated to 0
 /// when a multi-term query only matched a single term), exact project-host bonus (`+3`), capped
-/// phrase tiebreak, the capped multi-engine consensus bonus, and the three noise penalties (bare
-/// root, foreign mirror on a plain English query, script mismatch).
+/// phrase tiebreak, the capped multi-engine consensus bonus, the search-results-page penalty, and
+/// the three noise penalties (bare root, foreign mirror on a plain English query, script mismatch).
 ///
 /// The cap on `weak` is what keeps a long question honest. Every unearned term of a sentence can
 /// turn up somewhere in one page's snippet, and uncapped that band grows with the question until
 /// a verbose page that mentions everything overtakes the page the question is about. Four points
-/// is the whole of what a snippet is worth: two title or url terms outrank any amount of prose.
+/// is the whole of what a snippet is worth on a keyword query: two title or url terms outrank any
+/// amount of prose.
+///
+/// A long question ([`is_long_question`]) is scored by its own bands, because on prose the
+/// lexical heuristics below stop measuring the subject and start measuring vocabulary. Both
+/// coverage bands are capped (`LONG_STRONG_CAP`, `LONG_WEAK_CAP`), so a page that stuffs six
+/// question words into its title is worth no more than one that carries two, and the host and
+/// path heuristics are off except for the one case they were written for: a documentation host
+/// that also carries a query term. See [`row_score_of`].
 pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
     let cov = coverage(query, row);
     row_score_of(query, row, &cov)
@@ -1506,28 +1575,89 @@ pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
 /// [`row_score`] against a coverage the caller already computed, so [`rank_inner`] and the tests
 /// read the same numbers without measuring the row twice.
 fn row_score_of(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
-    let weak_pts = ((cov.total - cov.strong) as i32).min(WEAK_BAND_CAP);
-    let coverage_pts = (cov.strong as i32) * 2 + weak_pts;
-    let raw_doc = rank_score(query, &row.url);
-    let gated = cov.distinct >= 2 && cov.total <= 1 && raw_doc > 0;
-    let doc_pts = if gated { raw_doc.min(2) } else { raw_doc * 2 };
-    let exact_bonus = if !gated && !comparison_intent(query) && host_exact_subject(&row.url, &content_terms(query)) {
-        3
+    let (coverage_pts, doc_pts, exact_bonus, phrase_pts) = if is_long_question(query) {
+        let strong_pts = (cov.strong as i32).min(LONG_STRONG_CAP) * 2;
+        let weak_pts = ((cov.total - cov.strong) as i32).min(LONG_WEAK_CAP);
+        (strong_pts + weak_pts, long_doc_pts(query, row, cov), 0, 0)
     } else {
-        0
+        let weak_pts = ((cov.total - cov.strong) as i32).min(WEAK_BAND_CAP);
+        let coverage_pts = (cov.strong as i32) * 2 + weak_pts;
+        let raw_doc = rank_score(query, &row.url);
+        let gated = cov.distinct >= 2 && cov.total <= 1 && raw_doc > 0;
+        let doc_pts = if gated { raw_doc.min(2) } else { raw_doc * 2 };
+        let exact_bonus = if !gated
+            && !comparison_intent(query)
+            && host_exact_subject(&row.url, &content_terms(query))
+        {
+            3
+        } else {
+            0
+        };
+        (coverage_pts, doc_pts, exact_bonus, phrase_bonus(query, row))
     };
     coverage_pts
         + doc_pts
         + exact_bonus
-        + phrase_bonus(query, row)
+        + phrase_pts
         + consensus_bonus(query, row, cov)
+        + serp_echo_penalty(row)
         + mirror_penalty(query, row)
         + bare_root_penalty(query, row)
         + script_penalty(query, row)
 }
 
+/// The documentation evidence a long question is allowed to read: two points, and only from the
+/// host prefix, and only on a row that also carries a query term in its title or url, and only
+/// when the question is not asking for a verdict.
+///
+/// The rest of `evidence_score` is off here on purpose. A prose question names five to twenty
+/// ordinary words, so some domain or some repository path will begin with one of them by
+/// coincidence alone: `southcollege.example` answering a question about a station in the south,
+/// or an unrelated tree whose path happens to hold `/api/` or `/guide/`. That is the birthday
+/// problem, not evidence. On a keyword query the same words are the subject, and the heuristics
+/// are what separates the reference page from the blog post.
+fn long_doc_pts(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
+    if cov.strong == 0 || comparison_intent(query) {
+        return 0;
+    }
+    let host = host_of(&row.url);
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    if HOST_DOC_PREFIXES.iter().any(|p| host.starts_with(p)) {
+        2
+    } else {
+        0
+    }
+}
+
+/// The search-results-page penalty: a row whose title reads `Search results for ...` is an
+/// engine's own results page echoing the query back, not a page about it. It carries every word
+/// of the query by construction, so it can earn a full lexical score without answering anything.
+fn serp_echo_penalty(row: &crate::row::Row) -> i32 {
+    const MARKS: [&str; 4] = [
+        "search results for ",
+        "search results:",
+        "search results -",
+        "search results |",
+    ];
+    let title = row.title.trim().to_ascii_lowercase();
+    if MARKS.iter().any(|m| title.starts_with(m)) {
+        -4
+    } else {
+        0
+    }
+}
+
 /// The most a snippet match is worth, however many query terms a page's prose repeats.
 const WEAK_BAND_CAP: i32 = 4;
+
+/// How many of a long question's terms a title or url can be credited with: two, at two points
+/// each. A page that stuffs six of its words into the title is worth no more than one that
+/// carries two.
+const LONG_STRONG_CAP: i32 = 2;
+
+/// The most a long question's snippet matches are worth: two points, no matter how much of the
+/// question the prose repeats.
+const LONG_WEAK_CAP: i32 = 2;
 
 /// How many top rows one host may hold before the other hosts in the draw get their turn.
 pub const DIVERSITY_PER_HOST: usize = 2;
@@ -1540,7 +1670,17 @@ pub const NATURAL_DIVERSITY_PER_HOST: usize = 4;
 
 /// How much the engine order is worth for a row at a given depth of the draw: the page the
 /// engines agreed on first, then the ones behind it.
+///
+/// A short question reads `UPSTREAM_PRIOR`: five rows, because a short draw is settled by lexical
+/// coverage and the engine order is only the tiebreak the stable sort makes it. A long question
+/// reads `LONG_UPSTREAM_PRIOR`, which is deeper and heavier on purpose: there, no page carries the
+/// question, the lexical bands are capped, and the engine order is the only signal left that has
+/// seen the whole question.
 const UPSTREAM_PRIOR: [i32; 5] = [4, 3, 2, 1, 1];
+
+/// The engine order on a long question: the first ten rows of the draw, falling off to one point
+/// and then to nothing.
+const LONG_UPSTREAM_PRIOR: [i32; 10] = [10, 8, 7, 6, 5, 4, 3, 2, 2, 1];
 
 /// At least this many content words make a question one that no page can carry whole.
 const LONG_QUESTION_TERMS: usize = 5;
@@ -1556,9 +1696,9 @@ fn is_long_question(query: &str) -> bool {
     is_natural_question(query) && content_terms(query).len() >= LONG_QUESTION_TERMS
 }
 
-/// The upstream position prior for one row: the depth it came back at, read as a small additive
-/// prior when the draw is a long question or a factual natural question with no documentation
-/// evidence in the draw.
+/// The upstream position prior for one row: the depth it came back at, read as an additive prior
+/// when the draw is a long question or a factual natural question with no documentation evidence
+/// in the draw.
 ///
 /// Gated four ways. It never fires on a short technical query (where documentation evidence and
 /// lexical coverage are stronger); it never rewards a bare root, a row in a script the query
@@ -1576,6 +1716,9 @@ fn upstream_prior(
         || script_mismatch(query, row)
     {
         return 0;
+    }
+    if is_long_question(query) {
+        return LONG_UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0);
     }
     UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0)
 }
@@ -3214,10 +3357,13 @@ mod tests {
     }
 
     #[test]
-    fn the_snippet_band_is_capped_at_four_points() {
-        let q = "alpha bravo charlie delta echo foxtrot golf hotel india";
+    fn the_snippet_band_is_capped_and_a_long_question_caps_it_lower() {
+        // Nine words read as a question, so the long-question band applies: two points, however
+        // much of the question the prose repeats.
+        let question = "alpha bravo charlie delta echo foxtrot golf hotel india";
+        assert!(is_long_question(question));
         // nine query terms in the snippet and none in the title or the url, written out of order
-        // so the exact-phrase bonus cannot fire: four points is the whole band
+        // so the exact-phrase bonus cannot fire
         let nine = crate::row::Row::raw(
             "Notes",
             "https://example.org/notes",
@@ -3228,14 +3374,25 @@ mod tests {
             "https://example.org/notes5",
             "echo delta charlie bravo alpha",
         );
-        assert_eq!(coverage(q, &nine).total, 9);
-        assert_eq!(coverage(q, &nine).strong, 0);
-        assert_eq!(row_score(q, &nine), WEAK_BAND_CAP);
-        assert_eq!(row_score(q, &five), WEAK_BAND_CAP);
+        assert_eq!(coverage(question, &nine).total, 9);
+        assert_eq!(coverage(question, &nine).strong, 0);
+        assert_eq!(row_score(question, &nine), LONG_WEAK_CAP);
+        assert_eq!(row_score(question, &five), LONG_WEAK_CAP);
+        // a keyword query keeps the documented four-point band
+        let q = "alpha bravo charlie delta";
+        assert!(!is_long_question(q));
+        let four = crate::row::Row::raw(
+            "Notes",
+            "https://example.org/notes4",
+            "delta charlie bravo alpha",
+        );
+        assert_eq!(coverage(q, &four).total, 4);
+        assert_eq!(coverage(q, &four).strong, 0);
+        assert_eq!(row_score(q, &four), WEAK_BAND_CAP);
         // and two terms in the title still beat any amount of prose
         let titled =
             crate::row::Row::raw("Alpha bravo charlie", "https://example.org/alpha-bravo", "");
-        assert!(row_score(q, &titled) > row_score(q, &nine));
+        assert!(row_score(question, &titled) > row_score(question, &nine));
     }
 
     #[test]
@@ -3370,5 +3527,387 @@ mod tests {
         // No docs host in the draw, so the natural factual question preserves upstream rank 1
         // over a later page that merely repeats two words of the question in its title.
         assert_eq!(urls(&rank(q, rows))[0], "https://en.wikipedia.org/wiki/Shuji_Nakamura");
+    }
+
+    #[test]
+    fn a_long_question_caps_the_title_band_so_a_concise_answer_stays_on_top() {
+        let q = "which engineer designed the bridge that carries the road across the river and opened in 1937";
+        assert!(is_long_question(q));
+        let answer = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "The span was designed by an engineer; it opened in 1937",
+        )
+        .with_engines(vec!["brave".into(), "bing".into()]);
+        let stuffed = crate::row::Row::raw(
+            "Engineer designed bridge carries road river",
+            "https://blog.example/notes/engineering-links",
+            "",
+        );
+        assert_eq!(coverage(q, &answer).strong, 1);
+        assert_eq!(coverage(q, &stuffed).strong, 6);
+        // six stuffed terms and five are worth the same: the band is capped, not counted
+        let five = crate::row::Row::raw(
+            "Engineer designed bridge carries road",
+            "https://blog.example/notes/engineering-links-5",
+            "",
+        );
+        assert_eq!(coverage(q, &five).strong, 5);
+        assert_eq!(row_score(q, &five), row_score(q, &stuffed));
+        assert!(
+            row_score(q, &answer) > row_score(q, &stuffed),
+            "the concise answer lost to a stuffed title on its own terms"
+        );
+        let filler = |i: usize| {
+            crate::row::Row::raw(
+                &format!("About us {}", i),
+                &format!("https://example{}.org/about", i),
+                "",
+            )
+        };
+        let rows = vec![
+            answer.clone(),
+            filler(1),
+            filler(2),
+            filler(3),
+            filler(4),
+            filler(5),
+            stuffed.clone(),
+        ];
+        assert_eq!(
+            urls(&rank(q, rows)),
+            vec![
+                answer.url.as_str(),
+                stuffed.url.as_str(),
+                "https://example1.org/about",
+                "https://example2.org/about",
+                "https://example3.org/about",
+                "https://example4.org/about",
+                "https://example5.org/about",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_question_does_not_read_a_household_word_in_the_host_or_the_path() {
+        let q = "which poet wrote the poem about the south station in the city during the war";
+        assert!(is_long_question(q));
+        let row = |host: &str, path: &str| {
+            crate::row::Row::raw(
+                "Poem of the south",
+                &format!("https://{}{}", host, path),
+                "the poem was written during the war in the city",
+            )
+        };
+        let neutral = row("example.org", "/notes/1");
+        // A domain can begin with an ordinary question word by coincidence: the host prefix rule
+        // was written for a keyword query, where that word is the subject.
+        assert_eq!(
+            row_score(q, &neutral),
+            row_score(q, &row("poemhub.example", "/notes/1"))
+        );
+        assert_eq!(
+            row_score(q, &neutral),
+            row_score(q, &row("southcollege.example", "/notes/1"))
+        );
+        // Same for a repository path that happens to hold a documentation mark.
+        assert_eq!(
+            row_score(q, &neutral),
+            row_score(q, &row("example.org", "/api/1"))
+        );
+        assert_eq!(
+            row_score(q, &neutral),
+            row_score(q, &row("example.org", "/guide/1"))
+        );
+        // An exact project host buys three points on a keyword query, not on prose.
+        assert_eq!(
+            row_score(q, &neutral),
+            row_score(q, &row("poem.example", "/notes/1"))
+        );
+        // The one documentation mark that stays: a docs host on a row that carries a query term.
+        let docs = row("docs.example.org", "/notes/1");
+        assert_eq!(row_score(q, &docs), row_score(q, &neutral) + 2);
+        // A docs host that carries no query term is worth nothing either.
+        let notice = crate::row::Row::raw("Site notice", "https://docs.example.org/notes/2", "");
+        assert_eq!(row_score(q, &notice), 0);
+        // The keyword query this question is made of still reads the host and the path.
+        let keyword = "poem south station";
+        assert!(row_score(keyword, &row("poemhub.example", "/notes/1")) > row_score(keyword, &neutral));
+        assert!(row_score(keyword, &row("example.org", "/api/1")) > row_score(keyword, &neutral));
+        // A comparison-shaped long question earns the host prefix nothing either, in neither
+        // direction: the sign flip belongs to the keyword route.
+        let best = "what is the best way to carry the road across the river near the bridge that opened in 1937";
+        assert!(comparison_intent(best));
+        let docs_best = crate::row::Row::raw(
+            "Bridge of the river",
+            "https://docs.example.org/notes/9",
+            "the road across the river opened in 1937",
+        );
+        let neutral_best = crate::row::Row::raw(
+            "Bridge of the river",
+            "https://example.org/notes/9",
+            "the road across the river opened in 1937",
+        );
+        assert_eq!(row_score(best, &docs_best), row_score(best, &neutral_best));
+    }
+
+    #[test]
+    fn a_long_question_earns_no_phrase_bonus_for_repeating_the_question() {
+        let q = "which engineer designed the bridge that carries the road across the river and opened in 1937";
+        assert!(is_long_question(q));
+        let echo = crate::row::Row::raw(
+            "which engineer designed the bridge that carries the road across the river and opened in 1937",
+            "https://blog.example/notes/echo",
+            "",
+        );
+        let scrambled = crate::row::Row::raw(
+            "river road 1937 opened carries bridge engineer designed",
+            "https://blog.example/notes/echo-scrambled",
+            "",
+        );
+        assert!(phrase_bonus(q, &echo) > 0, "the echo stopped echoing");
+        assert_eq!(coverage(q, &echo).strong, 8);
+        assert_eq!(coverage(q, &scrambled).strong, 8);
+        assert_eq!(row_score(q, &echo), row_score(q, &scrambled));
+    }
+
+    #[test]
+    fn a_long_question_reads_a_deeper_engine_prior_than_a_short_one() {
+        let long = "which engineer designed the bridge that carries the road across the river and opened in 1937";
+        assert!(is_long_question(long));
+        let long_row = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "the span was designed by an engineer",
+        );
+        let prior = |q: &str, row: &crate::row::Row, pos: usize| {
+            upstream_prior(q, row, pos, &coverage(q, row), true)
+        };
+        assert_eq!(prior(long, &long_row, 0), 10);
+        assert_eq!(prior(long, &long_row, 5), 4);
+        assert_eq!(prior(long, &long_row, 9), 1);
+        assert_eq!(prior(long, &long_row, 10), 0, "the prior stops at ten rows");
+        // a short factual question keeps the five-row table
+        let short = "Who invented the blue LED?";
+        assert!(is_natural_question(short) && !is_long_question(short));
+        let short_row = crate::row::Row::raw(
+            "Blue LED history",
+            "https://blog.example/blue-led-history",
+            "invented",
+        );
+        assert_eq!(prior(short, &short_row, 0), 4);
+        assert_eq!(prior(short, &short_row, 4), 1);
+        assert_eq!(prior(short, &short_row, 5), 0);
+        // the switch is still the caller's: the fused route scores no position at all
+        assert_eq!(
+            upstream_prior(long, &long_row, 0, &coverage(long, &long_row), false),
+            0
+        );
+        let ring = vec![
+            crate::row::Row::raw("About us", "https://example9.org/about", ""),
+            long_row.clone(),
+        ];
+        assert_eq!(
+            refine_no_prior(long, ring, 2)[0].url,
+            long_row.url,
+            "the post-merge pass scored a position"
+        );
+    }
+
+    #[test]
+    fn a_long_question_keeps_a_concise_answer_from_the_fifth_slot_ahead_of_the_stuffed_tail() {
+        let q = "which engineer designed the bridge that carries the road across the river and opened in 1937";
+        assert!(is_long_question(q));
+        let answer = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "The span was designed by an engineer; it opened in 1937",
+        )
+        .with_engines(vec!["brave".into(), "bing".into()]);
+        let filler = |i: usize| {
+            crate::row::Row::raw(
+                &format!("About us {}", i),
+                &format!("https://example{}.org/about", i),
+                "",
+            )
+        };
+        let stuffed = |i: usize| {
+            crate::row::Row::raw(
+                &format!("Engineer designed bridge carries road river {}", i),
+                &format!("https://blog{}.example/notes/x", i),
+                "",
+            )
+        };
+        let mut rows = Vec::new();
+        for i in 0..5 {
+            rows.push(filler(i));
+        }
+        rows.push(answer.clone());
+        for i in 0..7 {
+            rows.push(stuffed(i));
+        }
+        assert_eq!(coverage(q, &rows[5]).strong, 1);
+        assert_eq!(coverage(q, &rows[12]).strong, 6);
+        let got = rank(q, rows);
+        let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(urls[0], answer.url.as_str(), "the answer sat at five");
+        let answer_at = urls.iter().position(|u| *u == answer.url.as_str()).unwrap();
+        assert!(answer_at < 10, "the answer fell out of the first ten");
+        for i in 0..7 {
+            let tail = format!("https://blog{}.example/notes/x", i);
+            let at = urls.iter().position(|u| *u == tail).unwrap();
+            assert!(at > answer_at, "the stuffed row at {} outranked the answer", at);
+        }
+    }
+
+    #[test]
+    fn a_weak_answer_at_the_top_still_loses_to_a_stronger_row_behind_it() {
+        let q = "which poet wrote the poem about the south station in the city during the war";
+        assert!(is_long_question(q));
+        // Position 0, one engine, one snippet term: the prior alone is not the answer.
+        let weak = crate::row::Row::raw(
+            "A sonnet",
+            "https://encyclopaedia.example/wiki/Sonnet",
+            "written in the city",
+        )
+        .with_engines(vec!["brave".into()]);
+        // Position 1, two engines, two title terms and two snippet terms.
+        let strong = crate::row::Row::raw(
+            "Poem of the south",
+            "https://archive.example/poem-south",
+            "the poet wrote it during the war in the station city",
+        )
+        .with_engines(vec!["brave".into(), "bing".into()]);
+        assert_eq!(
+            coverage(q, &weak),
+            Coverage {
+                strong: 0,
+                total: 1,
+                distinct: 7
+            }
+        );
+        assert_eq!(
+            coverage(q, &strong),
+            Coverage {
+                strong: 2,
+                total: 7,
+                distinct: 7
+            }
+        );
+        assert!(row_score(q, &weak) > 0, "the top row carried nothing");
+        assert!(
+            row_score(q, &strong) > row_score(q, &weak),
+            "a two-engine title hit lost to a one-term snippet at the top"
+        );
+        assert_eq!(urls(&rank(q, vec![weak, strong.clone()]))[0], strong.url.as_str());
+    }
+
+    #[test]
+    fn a_natural_question_earns_consensus_for_an_answer_entity_it_cannot_spell() {
+        let q = "who painted the ceiling of the chapel that the pope commissioned in 1512";
+        assert!(is_long_question(q));
+        let row = |engines: &[&str]| {
+            crate::row::Row::raw(
+                "Michelangelo",
+                "https://encyclopaedia.example/wiki/Michelangelo",
+                "he painted the ceiling of the chapel",
+            )
+            .with_engines(engines.iter().map(|e| e.to_string()).collect())
+        };
+        let cov = coverage(q, &row(&[]));
+        assert_eq!(cov.strong, 0, "the fixture stopped being an entity page");
+        assert!(cov.total >= 1);
+        assert_eq!(row_score(q, &row(&[])), row_score(q, &row(&["brave"])));
+        assert_eq!(
+            row_score(q, &row(&["brave", "bing"])),
+            row_score(q, &row(&["brave"])) + 1
+        );
+        // A short keyword query still needs its term in the title or the url.
+        let short = "michelangelo chapel ceiling";
+        let with_snippet = crate::row::Row::raw(
+            "notes",
+            "https://example.org/notes",
+            "michelangelo painted the chapel ceiling",
+        )
+        .with_engines(vec!["brave".into(), "bing".into()]);
+        let bare = crate::row::Row::raw(
+            "notes",
+            "https://example.org/notes",
+            "michelangelo painted the chapel ceiling",
+        );
+        assert_eq!(coverage(short, &with_snippet).strong, 0);
+        assert_eq!(row_score(short, &with_snippet), row_score(short, &bare));
+    }
+
+    #[test]
+    fn a_folded_title_answers_an_ascii_query() {
+        for (query, title, url) in [
+            ("shonen", "Weekly Shōnen Jump", "https://en.example/wiki/Shōnen_Jump"),
+            ("montreal", "Montréal", "https://en.example/wiki/Montréal"),
+            ("niteroi", "Niterói", "https://en.example/wiki/Niterói"),
+            ("dvorak", "Antonín Dvořák", "https://en.example/wiki/Antonín_Dvořák"),
+        ] {
+            let row = crate::row::Row::raw(title, url, "");
+            assert_eq!(coverage(query, &row).strong, 1, "{} in {}", query, title);
+            assert_eq!(on_topic(query, std::slice::from_ref(&row)).len(), 1);
+            assert!(!script_mismatch(query, &row), "{} read as foreign", title);
+        }
+        assert_eq!(
+            fold_latin_diacritics("Montréal Dvořák Niterói ß"),
+            "montreal dvorak niteroi ss"
+        );
+        // A non-Latin row is still read as one: folding lowercases, it does not transliterate.
+        let hangul = crate::row::Row::raw("주간 소년 점프", "https://velog.io/@me/jump", "주간 소년 점프");
+        assert!(script_mismatch("shonen jump", &hangul));
+        assert_eq!(fold_latin_diacritics("주간"), "주간");
+        let unrelated =
+            crate::row::Row::raw("Fountain pens", "https://example.org/pens", "how to fill a cartridge");
+        assert!(on_topic("shonen", std::slice::from_ref(&unrelated)).is_empty());
+    }
+
+    #[test]
+    fn a_search_results_page_pays_four_points_and_loses_to_the_article() {
+        let q = "which engineer designed the bridge that carries the road across the river and opened in 1937";
+        assert!(is_long_question(q));
+        let serp = crate::row::Row::raw(
+            "Search results for engineer designed bridge carries road river",
+            "https://engine.example/search/1",
+            "",
+        );
+        // The same row under a title of its own: the only difference is the echo.
+        let twin = crate::row::Row::raw(
+            "Notes on engineer designed bridge carries road river",
+            "https://engine.example/search/1",
+            "",
+        );
+        assert!(coverage(q, &serp).strong >= 5);
+        assert_eq!(row_score(q, &serp), row_score(q, &twin) - 4);
+        for title in [
+            "Search results for bridge engineer",
+            "SEARCH RESULTS: bridge engineer",
+            "  search results - bridge engineer  ",
+            "Search results | bridge engineer",
+        ] {
+            let row = crate::row::Row::raw(title, "https://engine.example/s", "");
+            assert_eq!(serp_echo_penalty(&row), -4, "{}", title);
+        }
+        let mention = crate::row::Row::raw(
+            "How search results for a query are ranked",
+            "https://example.org/a",
+            "",
+        );
+        assert_eq!(serp_echo_penalty(&mention), 0);
+        // At the top of the draw with every word of the question in its title, the echo still
+        // loses to the article behind it.
+        let answer = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "The span was designed by an engineer; it opened in 1937",
+        )
+        .with_engines(vec!["brave".into(), "bing".into()]);
+        assert_eq!(
+            urls(&rank(q, vec![serp.clone(), answer.clone()])),
+            vec![answer.url.as_str(), serp.url.as_str()]
+        );
     }
 }
