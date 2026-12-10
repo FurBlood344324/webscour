@@ -638,16 +638,16 @@ fn snippet_cap() -> Result<(), String> {
     want(util::row_score(question, &titled) > prose, || {
         "a title hit lost to prose".into()
     })?;
-    // A keyword query keeps the documented four-point band.
-    let q = "alpha bravo charlie delta";
-    let four = Row::raw(
+    // A keyword query keeps the documented four-point cap even above four snippet terms.
+    let q = "alpha bravo charlie delta echo foxtrot";
+    let six = Row::raw(
         "Notes",
-        "https://example.org/notes4",
-        "delta charlie bravo alpha",
+        "https://example.org/notes6",
+        "foxtrot echo delta charlie bravo alpha",
     );
-    let band = util::coverage(q, &four);
-    want(band.total == 4 && band.strong == 0, || format!("{:?}", band))?;
-    let kept = util::row_score(q, &four);
+    let band = util::coverage(q, &six);
+    want(band.total == 6 && band.strong == 0, || format!("{:?}", band))?;
+    let kept = util::row_score(q, &six);
     want(kept == 4, || {
         format!("the snippet band was worth {}", kept)
     })

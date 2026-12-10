@@ -139,10 +139,12 @@ const NATURAL_QUESTION_WORDS: usize = 7;
 /// A lowercased copy of `s` with the common Latin diacritics folded to their base ASCII letter.
 ///
 /// A title or a snippet is written the way its language writes it (`Weekly Shōnen Jump`,
-/// `Montréal`, `Dvořák`), while a query is typed on an ASCII keyboard. Folding both sides of the
-/// comparison is what lets `shonen`, `montreal` and `dvorak` find those rows. Everything that is
-/// not a diacritic is lowercased and otherwise left alone, so a Hangul or Cyrillic row keeps the
-/// characters [`script_mismatch`] reads, and a combining mark survives as itself.
+/// `Montréal`, `Dvořák`, `İstanbul`), while a query is typed on an ASCII keyboard. Folding the row
+/// side of the comparison is what lets `shonen`, `montreal`, `dvorak` and `istanbul` find those
+/// rows. Combining diacritical marks (`U+0300..=U+036F`) are dropped after lowercasing so Turkish
+/// uppercase `'İ'` (which lowercases to `'i'` plus `'\u{0307}'`) and NFD-decomposed Latin text
+/// fold to plain ASCII too. Everything else is lowercased and otherwise left alone, so a Hangul or
+/// Cyrillic row keeps the characters [`script_mismatch`] reads.
 ///
 /// This is a text-folding helper, not a transliteration: `ß` is the one accepted expansion, and
 /// `æ`, `œ` and `þ` stay as they are because they name a letter rather than decor a Latin one.
@@ -150,6 +152,9 @@ pub fn fold_latin_diacritics(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         for low in ch.to_lowercase() {
+            if matches!(low, '\u{0300}'..='\u{036F}') {
+                continue;
+            }
             match base_letter(low) {
                 Some(base) => out.push_str(base),
                 None => out.push(low),
@@ -1852,7 +1857,7 @@ pub fn related(query: &str, results: &[crate::row::Row]) -> bool {
     }
     let blob = results
         .iter()
-        .map(|r| format!("{} {} {}", r.title, r.snippet, r.url).to_lowercase())
+        .map(|r| fold_latin_diacritics(&format!("{} {} {}", r.title, r.snippet, r.url)))
         .collect::<Vec<_>>()
         .join(" ");
     ts.iter().any(|t| blob.contains(t.as_str()))
@@ -3378,17 +3383,17 @@ mod tests {
         assert_eq!(coverage(question, &nine).strong, 0);
         assert_eq!(row_score(question, &nine), LONG_WEAK_CAP);
         assert_eq!(row_score(question, &five), LONG_WEAK_CAP);
-        // a keyword query keeps the documented four-point band
-        let q = "alpha bravo charlie delta";
+        // a keyword query keeps the documented four-point cap even when more terms sit in the snippet
+        let q = "alpha bravo charlie delta echo foxtrot";
         assert!(!is_long_question(q));
-        let four = crate::row::Row::raw(
+        let six = crate::row::Row::raw(
             "Notes",
-            "https://example.org/notes4",
-            "delta charlie bravo alpha",
+            "https://example.org/notes6",
+            "foxtrot echo delta charlie bravo alpha",
         );
-        assert_eq!(coverage(q, &four).total, 4);
-        assert_eq!(coverage(q, &four).strong, 0);
-        assert_eq!(row_score(q, &four), WEAK_BAND_CAP);
+        assert_eq!(coverage(q, &six).total, 6);
+        assert_eq!(coverage(q, &six).strong, 0);
+        assert_eq!(row_score(q, &six), WEAK_BAND_CAP);
         // and two terms in the title still beat any amount of prose
         let titled =
             crate::row::Row::raw("Alpha bravo charlie", "https://example.org/alpha-bravo", "");
@@ -3846,15 +3851,17 @@ mod tests {
             ("montreal", "Montréal", "https://en.example/wiki/Montréal"),
             ("niteroi", "Niterói", "https://en.example/wiki/Niterói"),
             ("dvorak", "Antonín Dvořák", "https://en.example/wiki/Antonín_Dvořák"),
+            ("istanbul", "İstanbul", "https://tr.example/wiki/ist"),
         ] {
             let row = crate::row::Row::raw(title, url, "");
             assert_eq!(coverage(query, &row).strong, 1, "{} in {}", query, title);
             assert_eq!(on_topic(query, std::slice::from_ref(&row)).len(), 1);
+            assert!(related(query, std::slice::from_ref(&row)), "related {} in {}", query, title);
             assert!(!script_mismatch(query, &row), "{} read as foreign", title);
         }
         assert_eq!(
-            fold_latin_diacritics("Montréal Dvořák Niterói ß"),
-            "montreal dvorak niteroi ss"
+            fold_latin_diacritics("Montréal Dvořák Niterói İstanbul cafe\u{0301} ß"),
+            "montreal dvorak niteroi istanbul cafe ss"
         );
         // A non-Latin row is still read as one: folding lowercases, it does not transliterate.
         let hangul = crate::row::Row::raw("주간 소년 점프", "https://velog.io/@me/jump", "주간 소년 점프");
