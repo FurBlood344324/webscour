@@ -630,3 +630,83 @@ fn the_v05_mirror_draw_keeps_the_english_page_first() {
     assert_eq!(got.len(), 2, "the mirror is demoted, never dropped");
     assert_eq!(got[0].url, "https://docs.example.org/guide/autovacuum");
 }
+
+// ---------------------------------------------------------------- natural language queries (v06)
+
+#[test]
+fn the_v06_natural_draw_keeps_the_page_the_engines_put_first() {
+    let doc = json("rank_v06.json");
+    let query = doc["natural_query"].as_str().expect("a query");
+    let draw = rows_of(&doc["natural_draw"]);
+    assert_eq!(draw.len(), 6, "the draw is the fixture");
+    assert!(util::is_natural_question(query), "the question read as keywords");
+    // The prose page carries more of the question on its own terms: this is the draw the old
+    // score demoted the answer in.
+    assert!(
+        util::row_score(query, &draw[3]) > util::row_score(query, &draw[0]),
+        "the fixture no longer separates the two rules"
+    );
+    let got = util::rank(query, draw);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "https://blog.example/notes/bridge-engineering",
+            "https://blog.example/notes/crossings",
+            "https://news.example/bridge",
+            "https://example.org/login",
+            "https://example.com/b",
+        ]
+    );
+    // The fused route carries its own order, so the position prior is not applied a second time
+    // there: on its own terms the prose page is still the higher row.
+    let fused = util::rank_with(query, rows_of(&doc["natural_draw"]), |_| 0);
+    assert_eq!(
+        fused[0].url,
+        "https://blog.example/notes/bridge-engineering",
+        "rank_with scored the caller's own order"
+    );
+    // A long question is read through the snippet as well as the title, so the pool the final
+    // take is drawn from still holds the answer page.
+    let pool = util::pick_on_topic(query, rows_of(&doc["natural_draw"]));
+    assert!(
+        pool.iter().any(|r| r.url.contains("Kestrel_Bridge")),
+        "the on-topic pool dropped the answer page"
+    );
+    assert_eq!(pool.len(), 4, "the login page and the unrelated page carry no term");
+}
+
+#[test]
+fn the_v06_one_host_holds_four_articles_for_a_question_and_two_for_a_keyword() {
+    let doc = json("rank_v06.json");
+    let query = doc["diversity_query"].as_str().expect("a query");
+    let short = doc["short_query"].as_str().expect("a query");
+    let draw = || rows_of(&doc["diversity_draw"]);
+    let four = util::rank(query, draw());
+    let urls: Vec<&str> = four.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://one.example/treaty/1",
+            "https://one.example/treaty/2",
+            "https://one.example/treaty/3",
+            "https://one.example/treaty/4",
+            "https://two.example/notes",
+        ],
+        "the third and fourth article were pushed into the overflow tier"
+    );
+    // The short-query limit is not touched: the second host takes its turn at three.
+    let two = util::rank(short, draw());
+    let short_urls: Vec<&str> = two.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        short_urls,
+        vec![
+            "https://one.example/treaty/1",
+            "https://one.example/treaty/2",
+            "https://two.example/notes",
+            "https://one.example/treaty/3",
+            "https://one.example/treaty/4",
+        ]
+    );
+}

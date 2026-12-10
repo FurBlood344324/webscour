@@ -122,17 +122,53 @@ pub fn words3(query: &str) -> Vec<String> {
     out
 }
 
-/// Same criterion as `related` and the acceptance test: a query term in the title or the url.
-/// A snippet match alone is not evidence that the row is about the query.
+/// True when the query reads as a question rather than as a bag of keywords: it ends with a
+/// question mark, or it is seven words or longer.
+///
+/// The two shapes are read differently below. A short query names the words a page is expected
+/// to carry, so a term in its title or its url is the evidence. A long question names a fact to
+/// find, and the page answering it is often the answer entity itself: its title and url are the
+/// name of the thing, and the words of the question are in the text around the link.
+pub fn is_natural_question(query: &str) -> bool {
+    query.trim().ends_with('?') || query.split_whitespace().count() >= NATURAL_QUESTION_WORDS
+}
+
+/// Where a query stops being a keyword phrase and starts being a question.
+const NATURAL_QUESTION_WORDS: usize = 7;
+
+/// Same criterion as `related` and the acceptance test, read for the query's shape.
+///
+/// A short keyword query: a term in the title or the url, and a snippet match alone is not
+/// evidence that the row is about the query ([`terms`], substring, exactly as it always was).
+/// A natural question ([`is_natural_question`]): a content term anywhere in the row is evidence,
+/// the snippet included, because that is where the question's own words land. The content terms
+/// are read with the 5-character stem rule of [`term_matches`], so `dependency` still finds
+/// `dependencies`.
 pub fn on_topic(query: &str, rows: &[crate::row::Row]) -> Vec<crate::row::Row> {
-    let words = terms(query);
+    let natural = is_natural_question(query);
+    let words = if natural {
+        content_terms(query)
+    } else {
+        terms(query)
+    };
     if words.is_empty() {
         return rows.to_vec();
     }
     rows.iter()
         .filter(|r| {
-            let blob = format!("{} {}", r.title, r.url).to_lowercase();
-            words.iter().any(|w| blob.contains(w.as_str()))
+            let title = r.title.to_lowercase();
+            let url = r.url.to_lowercase();
+            if natural {
+                let snippet = r.snippet.to_lowercase();
+                words.iter().any(|w| {
+                    term_matches(&title, w)
+                        || term_matches(&url, w)
+                        || term_matches(&snippet, w)
+                })
+            } else {
+                let blob = format!("{} {}", title, url);
+                words.iter().any(|w| blob.contains(w.as_str()))
+            }
         })
         .cloned()
         .collect()
@@ -1092,7 +1128,7 @@ fn evidence_score(query: &str, url: &str) -> i32 {
     if PATH_DOC_MARKS.iter().any(|m| path.contains(m)) {
         score += 1;
     }
-    let words = terms(query);
+    let words = content_words(query);
     if host_names_subject(host, &words) {
         score += 2;
     }
@@ -1114,6 +1150,40 @@ fn host_names_subject(host: &str, words: &[String]) -> bool {
 const THREE_CHAR_STOPWORDS: [&str; 24] = [
     "the", "and", "for", "you", "are", "not", "can", "all", "any", "but", "how", "why", "who",
     "its", "our", "his", "her", "was", "has", "had", "one", "two", "via", "per",
+];
+
+/// Words of four or more characters that hold a sentence together and name no subject: pronouns,
+/// determiners, prepositions, auxiliaries, conjunctions, question words, the ordinals and the
+/// light verbs (`made`, `took`, `called`).
+///
+/// The three-character band above is the same idea for short words, and the two are separate
+/// because a three-character run has to clear a different bar: `aws`, `sql` and `gpu` are worth
+/// keeping, so that list stays the length it is.
+///
+/// What stays out of this table matters as much as what goes in. A long question is mostly
+/// grammar, and removing it is the point; a short technical query is often one open-class word,
+/// so `type`, `file`, `line`, `list`, `code`, `time`, `date`, `data`, `json`, `http`, `test`,
+/// `work` and `docs` are never here. `name` is left out for the same reason (`domain name`,
+/// `name resolution`), and so are the words that are grammar in one sentence and the subject in
+/// another (`like`, `want`, `need`, `even`, `never`). Matching is on the whole run, so
+/// `makefile`, `throughput` and `burnout` are untouched by `make`, `through` and `out`.
+const CONTENT_STOPWORDS: [&str; 133] = [
+    "about", "above", "according", "across", "after", "again", "against", "along",
+    "also", "although", "among", "another", "anyone", "anything", "around", "based",
+    "because", "been", "before", "behind", "being", "below", "beneath", "beside",
+    "besides", "between", "beyond", "both", "called", "could", "despite", "does",
+    "doing", "done", "during", "each", "either", "every", "everyone", "everything",
+    "first", "following", "from", "gave", "give", "have", "having", "here", "herself",
+    "himself", "into", "itself", "just", "know", "known", "last", "made", "make",
+    "many", "might", "more", "most", "much", "must", "myself", "named", "neither",
+    "only", "onto", "other", "others", "ourselves", "over", "same", "second", "shall",
+    "should", "since", "some", "someone", "something", "such", "take", "than", "that",
+    "their", "theirs", "them", "themselves", "then", "there", "these", "they", "third",
+    "this", "those", "though", "through", "throughout", "thus", "took", "toward",
+    "towards", "under", "until", "upon", "used", "using", "very", "were", "what",
+    "whatever", "when", "whenever", "where", "wherever", "whether", "which", "whichever",
+    "while", "whom", "whose", "will", "with", "within", "without", "would", "year", "years",
+    "your", "yours", "yourself", "yourselves",
 ];
 
 /// The query's distinct terms, in the order they are written.
@@ -1151,6 +1221,41 @@ fn push_term(out: &mut Vec<String>, cur: &mut String) {
     cur.clear();
 }
 
+/// The same terms with the grammar words gone. A list that was nothing but grammar words is
+/// handed back as it came: a query of stopwords still has to be searched for.
+fn without_stopwords(words: Vec<String>) -> Vec<String> {
+    let kept: Vec<String> = words
+        .iter()
+        .filter(|w| !CONTENT_STOPWORDS.contains(&w.as_str()))
+        .cloned()
+        .collect();
+    if kept.is_empty() {
+        words
+    } else {
+        kept
+    }
+}
+
+/// The query's content terms: [`query_terms`] without the four-character grammar words.
+///
+/// This is what a page has to be about. `what is the capital of that country` is a question about
+/// a capital and a country, not about `what`, `that` or `the`, and a page that repeats the
+/// grammar is not thereby about the question.
+///
+/// The order is `query_terms`' order and the band is its band, so `phrase_bonus` still reads
+/// adjacent pairs and a three-character subject (`aws`, `sql`) still counts.
+pub fn content_terms(query: &str) -> Vec<String> {
+    without_stopwords(query_terms(query))
+}
+
+/// The same filter over [`terms`]: the four-character-and-up band that host evidence has always
+/// read, with the grammar words gone. The band is kept, because a three-character run is not a
+/// host name: `git worktree add` names `git-scm.com` through the exact-host rule, not through a
+/// label prefix.
+fn content_words(query: &str) -> Vec<String> {
+    without_stopwords(terms(query))
+}
+
 /// How much of the query a row carries, in two bands: a term in the title or the url is strong
 /// evidence that the page is about the query, a term only in the snippet is weak, and a term
 /// nowhere is neither. `distinct` is what the query asked for, so a band can be read as a
@@ -1171,10 +1276,15 @@ fn term_matches(blob: &str, word: &str) -> bool {
     word.is_ascii() && word.len() >= 6 && blob.contains(&word[..5])
 }
 
-/// The coverage of a row: distinct query terms in the title or the url (strong), and distinct
-/// query terms anywhere at all (total).
+/// The coverage of a row: distinct content terms in the title or the url (strong), and distinct
+/// content terms anywhere at all (total).
+///
+/// The content terms, not every term: a long question's grammar words are in every page on the
+/// topic and in a great many pages off it, so counting them made a verbose unrelated page look
+/// like a full answer. A row keeps its own coverage contract though: the bands are the same
+/// strong and total, and `distinct` is what the question asked for.
 pub fn coverage(query: &str, row: &crate::row::Row) -> Coverage {
-    let words = query_terms(query);
+    let words = content_terms(query);
     if words.is_empty() {
         return Coverage::default();
     }
@@ -1220,9 +1330,10 @@ fn host_exact_subject(url: &str, words: &[String]) -> bool {
 }
 
 /// The exact-phrase bonus: capped at +2 so keyword-stuffed titles act as a tiebreak rather than
-/// overriding canonical documentation evidence.
+/// overriding canonical documentation evidence. The pairs are content terms, so a question's
+/// grammar words cannot make a phrase out of two words that are not adjacent in it.
 fn phrase_bonus(query: &str, row: &crate::row::Row) -> i32 {
-    let words = query_terms(query);
+    let words = content_terms(query);
     if words.len() < 2 {
         return 0;
     }
@@ -1374,18 +1485,30 @@ fn consensus_bonus(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
     (distinct.len().saturating_sub(1)).min(2) as i32
 }
 
-/// Everything a row is worth in one additive score: lexical term coverage (`2 * strong + weak`),
-/// coverage-gated documentation evidence (`rank_score * 2`, gated to 0 when a multi-term query
-/// only matched a single term), exact project-host bonus (`+3`), capped phrase tiebreak, the
-/// capped multi-engine consensus bonus, and the three noise penalties (bare root, foreign mirror
-/// on a plain English query, script mismatch).
+/// Everything a row is worth in one additive score: lexical term coverage (`2 * strong + weak`,
+/// with `weak` capped at 4), coverage-gated documentation evidence (`rank_score * 2`, gated to 0
+/// when a multi-term query only matched a single term), exact project-host bonus (`+3`), capped
+/// phrase tiebreak, the capped multi-engine consensus bonus, and the three noise penalties (bare
+/// root, foreign mirror on a plain English query, script mismatch).
+///
+/// The cap on `weak` is what keeps a long question honest. Every unearned term of a sentence can
+/// turn up somewhere in one page's snippet, and uncapped that band grows with the question until
+/// a verbose page that mentions everything overtakes the page the question is about. Four points
+/// is the whole of what a snippet is worth: two title or url terms outrank any amount of prose.
 pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
     let cov = coverage(query, row);
-    let coverage_pts = (cov.strong as i32) * 2 + ((cov.total - cov.strong) as i32);
+    row_score_of(query, row, &cov)
+}
+
+/// [`row_score`] against a coverage the caller already computed, so [`rank_inner`] and the tests
+/// read the same numbers without measuring the row twice.
+fn row_score_of(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
+    let weak_pts = ((cov.total - cov.strong) as i32).min(WEAK_BAND_CAP);
+    let coverage_pts = (cov.strong as i32) * 2 + weak_pts;
     let raw_doc = rank_score(query, &row.url);
     let gated = cov.distinct >= 2 && cov.total <= 1 && raw_doc > 0;
     let doc_pts = if gated { raw_doc.min(2) } else { raw_doc * 2 };
-    let exact_bonus = if !gated && !comparison_intent(query) && host_exact_subject(&row.url, &query_terms(query)) {
+    let exact_bonus = if !gated && !comparison_intent(query) && host_exact_subject(&row.url, &content_terms(query)) {
         3
     } else {
         0
@@ -1394,14 +1517,59 @@ pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
         + doc_pts
         + exact_bonus
         + phrase_bonus(query, row)
-        + consensus_bonus(query, row, &cov)
+        + consensus_bonus(query, row, cov)
         + mirror_penalty(query, row)
         + bare_root_penalty(query, row)
         + script_penalty(query, row)
 }
 
+/// The most a snippet match is worth, however many query terms a page's prose repeats.
+const WEAK_BAND_CAP: i32 = 4;
+
 /// How many top rows one host may hold before the other hosts in the draw get their turn.
 pub const DIVERSITY_PER_HOST: usize = 2;
+
+/// The same limit on a long natural question. A multi-hop question asks about three or four
+/// entities, and the encyclopedia that answers it answers all of them from one host: with the
+/// short-query limit of two, the third and the fourth article it needs would fall into the
+/// overflow tier behind every other host in the draw.
+pub const NATURAL_DIVERSITY_PER_HOST: usize = 4;
+
+/// How much the engine order is worth for a row at a given depth of the draw: the page the
+/// engines agreed on first, then the ones behind it.
+const UPSTREAM_PRIOR: [i32; 5] = [4, 3, 2, 1, 1];
+
+/// At least this many content words make a question one that no page can carry whole.
+const LONG_QUESTION_TERMS: usize = 5;
+
+/// A question whose content terms are too many for any one page to match.
+///
+/// Both halves matter. A long question is one no page covers (`content_terms` and up), and it has
+/// to read as a question, because the prior below is the engine's confidence replacing a lexical
+/// band that cannot exist. A short query keeps its documented evidence weights untouched: there,
+/// coverage is the better signal, and a prior large enough to matter would let an engine's first
+/// guess outrank a documentation page that carries the query in its own url.
+fn is_long_question(query: &str) -> bool {
+    is_natural_question(query) && content_terms(query).len() >= LONG_QUESTION_TERMS
+}
+
+/// The upstream position prior for one row: the depth it came back at, read as a small additive
+/// prior on a long question.
+///
+/// Gated four ways. It never applies to a short query ([`is_long_question`]); it never rewards a
+/// bare root (the front page of a platform is not the page, whatever place it came in), a row in
+/// a script the query cannot read, or a row that carries no content term at all: being returned
+/// first is not by itself evidence that a page is about the question.
+fn upstream_prior(query: &str, row: &crate::row::Row, pos: usize, cov: &Coverage) -> i32 {
+    if !is_long_question(query)
+        || cov.total == 0
+        || is_bare_root(&row.url)
+        || script_mismatch(query, row)
+    {
+        return 0;
+    }
+    UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0)
+}
 
 /// Rank a draw by additive hybrid score (lexical coverage + coverage-gated documentation
 /// evidence + exact project host + noise penalties), then apply per-host diversity and demote
@@ -1409,8 +1577,11 @@ pub const DIVERSITY_PER_HOST: usize = 2;
 ///
 /// The sort is stable, so a draw with nothing to say about itself keeps the order the engine
 /// gave, and the three tiers are stable as well.
+///
+/// The draw's own order is worth something more than that on a long question: see
+/// `is_long_question`. On a short query it is only the tiebreak a stable sort makes it.
 pub fn rank(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
-    rank_with(query, rows, |_| 0)
+    rank_inner(query, rows, |_| 0, true)
 }
 
 /// [`rank`] with one more additive term the caller owns.
@@ -1419,17 +1590,44 @@ pub fn rank(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::row::Row> {
 /// reciprocal-rank fusion of several angles of one question) can make that evidence the primary
 /// band while every rule below still runs: the sort stays stable, the per-host diversity holds,
 /// and a platform bare root or a row in another script is demoted exactly as before.
+///
+/// The upstream position prior is left out here, and that is on purpose: `extra` is the caller's
+/// own ordering, the rows arrive in it rather than in an engine's, and scoring their position
+/// again would count one signal twice.
 pub fn rank_with<F>(query: &str, rows: Vec<crate::row::Row>, extra: F) -> Vec<crate::row::Row>
 where
     F: Fn(&crate::row::Row) -> i32,
 {
+    rank_inner(query, rows, extra, false)
+}
+
+/// The one ranking, with the two switches the two public entry points give.
+fn rank_inner<F>(
+    query: &str,
+    rows: Vec<crate::row::Row>,
+    extra: F,
+    upstream: bool,
+) -> Vec<crate::row::Row>
+where
+    F: Fn(&crate::row::Row) -> i32,
+{
     let multi_term = query_terms(query).len() >= 2;
+    let per_host_limit = if is_natural_question(query) {
+        NATURAL_DIVERSITY_PER_HOST
+    } else {
+        DIVERSITY_PER_HOST
+    };
     let has_deep = rows.iter().any(|r| !is_bare_root(&r.url));
     let has_clean = rows.iter().any(|r| !script_mismatch(query, r));
-    let mut scored: Vec<(i32, crate::row::Row)> = rows
-        .into_iter()
-        .map(|r| (row_score(query, &r) + extra(&r), r))
-        .collect();
+    let mut scored: Vec<(i32, crate::row::Row)> = Vec::with_capacity(rows.len());
+    for (pos, row) in rows.into_iter().enumerate() {
+        let cov = coverage(query, &row);
+        let mut score = row_score_of(query, &row, &cov) + extra(&row);
+        if upstream {
+            score += upstream_prior(query, &row, pos, &cov);
+        }
+        scored.push((score, row));
+    }
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut primary: Vec<crate::row::Row> = Vec::new();
     let mut overflow: Vec<crate::row::Row> = Vec::new();
@@ -1448,7 +1646,7 @@ where
         let host = host_of(&row.url);
         let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
         let seen = per_host.entry(host).or_insert(0);
-        if *seen < DIVERSITY_PER_HOST {
+        if *seen < per_host_limit {
             *seen += 1;
             primary.push(row);
         } else {
@@ -1473,8 +1671,12 @@ pub fn refine(query: &str, rows: Vec<crate::row::Row>, limit: usize) -> Vec<crat
 }
 
 /// A scraped engine can serve an unrelated cached page. Refuse to pass that off as a hit.
+///
+/// The terms are content terms on the four-character band: a page that repeats `that`, `with` or
+/// `were` says nothing about what the question asked, and on a long question those words are the
+/// ones a cache would share with anything.
 pub fn related(query: &str, results: &[crate::row::Row]) -> bool {
-    let ts = terms(query);
+    let ts = content_words(query);
     if ts.is_empty() {
         return true;
     }
@@ -2814,5 +3016,252 @@ mod tests {
         let single = crate::row::Row::raw("Git worktree", "https://example.org/worktree", "")
             .with_engines(vec!["yahoo".into()]);
         assert_eq!(row_score("git worktree", &dup), row_score("git worktree", &single));
+    }
+
+    // ------------------------------------------------------------ natural language queries
+
+    #[test]
+    fn the_content_terms_keep_the_subject_and_drop_the_grammar() {
+        // What is left of a question is what a page has to be about.
+        assert_eq!(
+            content_terms("what is the name of the river that runs through the city of rome"),
+            vec!["name", "river", "runs", "city", "rome"]
+        );
+        // `query_terms` itself is untouched: the content band is a filter on top of it, so the
+        // bare-root rule and the term count still read the query as it was written
+        assert_eq!(
+            query_terms("what is that with from"),
+            vec!["what", "that", "with", "from"]
+        );
+        // every one of them is grammar, so the fallback is what answers the query
+        assert_eq!(
+            content_terms("which where when that this"),
+            vec!["which", "where", "when", "that", "this"]
+        );
+    }
+
+    #[test]
+    fn a_technical_query_keeps_the_words_that_name_its_subject() {
+        // `into` and `where` are grammar words and also SQL and Rust keywords. Dropping them
+        // leaves the words that tell one page from another, which is the reason the table holds
+        // no open-class noun: `name`, `type` and `file` are the query, not the glue around it.
+        assert_eq!(content_terms("rust into trait"), vec!["rust", "trait"]);
+        assert_eq!(content_terms("sql where clause"), vec!["sql", "clause"]);
+        assert_eq!(content_terms("while loop python"), vec!["loop", "python"]);
+        for word in [
+            "file", "line", "type", "list", "code", "time", "date", "data", "json", "http",
+            "test", "name", "work", "docs", "value", "build", "error", "config",
+        ] {
+            assert_eq!(content_terms(word), vec![word.to_string()], "{} was dropped", word);
+        }
+        // a whole run is matched, so a word that merely contains one is untouched
+        assert_eq!(content_terms("makefile throughput"), vec!["makefile", "throughput"]);
+    }
+
+    #[test]
+    fn a_query_of_grammar_words_falls_back_to_its_own_terms() {
+        // The filter never empties the list: a query made only of stopwords still has words to
+        // search for, or `pick_on_topic` would hand back nothing at all.
+        let only_grammar = "what is that with from";
+        assert_eq!(content_terms(only_grammar), query_terms(only_grammar));
+        let row = crate::row::Row::raw("Example", "https://example.org/x", "what is that");
+        assert_eq!(coverage(only_grammar, &row).distinct, 4);
+    }
+
+    #[test]
+    fn a_turkish_query_keeps_its_own_words() {
+        // The table is English closed-class grammar. A Turkish query keeps every word it has,
+        // and its non-ASCII letters are separators in the scan, exactly as before.
+        assert_eq!(
+            content_terms("django şğüöçı istanbul rehberi"),
+            vec!["django", "istanbul", "rehberi"]
+        );
+        let turkish = "hangi şehirde kurulum yapılır";
+        assert_eq!(content_terms(turkish), query_terms(turkish));
+    }
+
+    #[test]
+    fn a_long_question_reads_the_snippet_and_a_short_query_does_not() {
+        let question = "which composer wrote the opera that opened the season at the theatre in 1898";
+        assert!(is_natural_question(question));
+        // the answering page is the answer entity: its title and url are the name of the thing,
+        // and the words of the question are in the text around it
+        let answer = crate::row::Row::raw(
+            "Giuseppe Verdi",
+            "https://encyclopaedia.example/wiki/Verdi",
+            "The opera that opened the season in 1898 was written by the composer",
+        );
+        assert_eq!(coverage(question, &answer).strong, 0);
+        let kept = on_topic(question, std::slice::from_ref(&answer));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].url, answer.url);
+        // the same row under a short keyword query: a snippet match alone is not evidence
+        let short = "opera composer 1898";
+        assert!(!is_natural_question(short));
+        assert!(on_topic(short, std::slice::from_ref(&answer)).is_empty());
+        // the pool a final take is drawn from follows the same rule
+        assert_eq!(pick_on_topic(question, vec![answer]).len(), 1);
+    }
+
+    #[test]
+    fn a_question_mark_alone_does_not_earn_the_upstream_prior() {
+        // A short query that happens to end in a question mark is still a short query: the
+        // documentation page at four carries the query in its own url and keeps its place in
+        // front of the blog the engine happened to return first.
+        let q = "serde rename_all attribute?";
+        assert!(is_natural_question(q));
+        assert!(!is_long_question(q));
+        let rows = vec![
+            crate::row::Row::raw("A blog post about serde", "https://blog.example.org/serde", ""),
+            crate::row::Row::raw("serde.rs", "https://serde.rs/attributes", ""),
+            crate::row::Row::raw("Serde reference", "https://example.net/reference/x", ""),
+            crate::row::Row::raw("docs", "https://docs.rs/serde/latest/serde", ""),
+        ];
+        assert_eq!(
+            urls(&rank(q, rows.clone())),
+            vec![
+                "https://serde.rs/attributes",
+                "https://docs.rs/serde/latest/serde",
+                "https://example.net/reference/x",
+                "https://blog.example.org/serde",
+            ]
+        );
+        // the upstream order still says nothing about the score itself
+        assert!(row_score(q, &rows[3]) > row_score(q, &rows[0]));
+    }
+
+    #[test]
+    fn a_long_question_keeps_the_page_the_engines_put_first() {
+        let q = "which engineer designed the bridge that carries the road across the river and opened in 1937";
+        assert!(is_long_question(q));
+        let answer = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "The span was designed by an engineer and carries the road across the river; it opened in 1937",
+        );
+        let noise = crate::row::Row::raw(
+            "Bridge engineering notes",
+            "https://blog.example/notes/bridge-engineering",
+            "engineers design bridges and every bridge carries a road across a river",
+        );
+        // the prose page really does outscore the answer on its own terms: it carries two
+        // question terms in its title to the answer's one, and the snippet band is capped for
+        // both, so the title is the whole of the difference
+        assert!(row_score(q, &noise) > row_score(q, &answer));
+        let filler = |i: usize| {
+            crate::row::Row::raw(
+                &format!("About us {}", i),
+                &format!("https://example{}.org/about", i),
+                "",
+            )
+        };
+        // the prose page sits deep in the draw, where the position prior is worth one point
+        let rows = vec![answer.clone(), filler(1), filler(2), noise.clone()];
+        assert_eq!(
+            urls(&rank(q, rows.clone())),
+            vec![
+                answer.url.as_str(),
+                noise.url.as_str(),
+                "https://example1.org/about",
+                "https://example2.org/about",
+            ]
+        );
+        // the prior is in `rank` only: the fused route carries its own order and must not be
+        // scored twice
+        assert_eq!(
+            urls(&rank_with(q, rows, |_| 0)),
+            vec![
+                noise.url.as_str(),
+                answer.url.as_str(),
+                "https://example1.org/about",
+                "https://example2.org/about",
+            ]
+        );
+        // and a row that carries no content term collects no prior at all
+        let empty =
+            crate::row::Row::raw("Sign in to your account", "https://example.org/login", "");
+        assert_eq!(upstream_prior(q, &empty, 0, &coverage(q, &empty)), 0);
+        // nor does a bare root, however early the engines placed it
+        let root = crate::row::Row::raw("Kestrel", "https://kestrel.example/", "the bridge");
+        assert_eq!(upstream_prior(q, &root, 0, &coverage(q, &root)), 0);
+    }
+
+    #[test]
+    fn the_snippet_band_is_capped_at_four_points() {
+        let q = "alpha bravo charlie delta echo foxtrot golf hotel india";
+        // nine query terms in the snippet and none in the title or the url, written out of order
+        // so the exact-phrase bonus cannot fire: four points is the whole band
+        let nine = crate::row::Row::raw(
+            "Notes",
+            "https://example.org/notes",
+            "delta and golf, bravo, hotel, india, echo, charlie, foxtrot, alpha",
+        );
+        let five = crate::row::Row::raw(
+            "Notes",
+            "https://example.org/notes5",
+            "echo delta charlie bravo alpha",
+        );
+        assert_eq!(coverage(q, &nine).total, 9);
+        assert_eq!(coverage(q, &nine).strong, 0);
+        assert_eq!(row_score(q, &nine), WEAK_BAND_CAP);
+        assert_eq!(row_score(q, &five), WEAK_BAND_CAP);
+        // and two terms in the title still beat any amount of prose
+        let titled =
+            crate::row::Row::raw("Alpha bravo charlie", "https://example.org/alpha-bravo", "");
+        assert!(row_score(q, &titled) > row_score(q, &nine));
+    }
+
+    #[test]
+    fn a_long_question_keeps_four_articles_of_one_host_and_a_short_one_keeps_two() {
+        let q = "which three treaties were signed at the conference that ended the war in the same city";
+        assert!(is_long_question(q));
+        let mut rows = Vec::new();
+        for i in 1..=4 {
+            rows.push(crate::row::Row::raw(
+                &format!("Treaty of the conference {}", i),
+                &format!("https://one.example/treaty/{}", i),
+                "signed at the conference that ended the war",
+            ));
+        }
+        rows.push(crate::row::Row::raw("Something else", "https://two.example/notes", ""));
+        // a multi-hop question asks about three or four entities, and one encyclopedia answers
+        // all of them: every article it needs stays in the primary tier
+        assert_eq!(
+            urls(&rank(q, rows.clone())),
+            vec![
+                "https://one.example/treaty/1",
+                "https://one.example/treaty/2",
+                "https://one.example/treaty/3",
+                "https://one.example/treaty/4",
+                "https://two.example/notes",
+            ]
+        );
+        // the short-query limit is untouched at two
+        assert_eq!(
+            urls(&rank("treaty conference", rows)),
+            vec![
+                "https://one.example/treaty/1",
+                "https://one.example/treaty/2",
+                "https://two.example/notes",
+                "https://one.example/treaty/3",
+                "https://one.example/treaty/4",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_question_is_not_related_to_a_page_that_only_repeats_its_grammar() {
+        let q = "what is that which they were being called during the first years of the conflict";
+        let page = vec![crate::row::Row::raw(
+            "Team",
+            "https://example.org/a",
+            "They were called that during the year, and this is what it was",
+        )];
+        // the page shares the grammar and nothing else
+        assert_eq!(content_terms(q).last().map(String::as_str), Some("conflict"));
+        assert!(!related(q, &page));
+        // and the old substrings still decide a short query
+        let hit = vec![crate::row::Row::raw("Called", "https://example.org/b", "what it was")];
+        assert!(related("called during", &hit));
     }
 }

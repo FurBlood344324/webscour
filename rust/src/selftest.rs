@@ -45,6 +45,7 @@ pub const FIX_PURILI: &str = include_str!("../tests/fixtures/purili.json");
 pub const FIX_RFC: &str = include_str!("../tests/fixtures/rfc.json");
 pub const FIX_MAN: &str = include_str!("../tests/fixtures/man.json");
 pub const FIX_RANK: &str = include_str!("../tests/fixtures/rank_v05.json");
+pub const FIX_RANK06: &str = include_str!("../tests/fixtures/rank_v06.json");
 
 fn json(text: &str) -> serde_json::Value {
     serde_json::from_str(text).expect("fixture is valid JSON")
@@ -75,6 +76,10 @@ fn checks() -> Vec<Check> {
         ("bare root", bare_root),
         ("script mismatch", script_noise),
         ("host diversity", host_diversity),
+        ("natural question rank", natural_rank),
+        ("natural host spread", natural_spread),
+        ("grammar words", grammar_words),
+        ("snippet band cap", snippet_cap),
         ("dedupe provenance", dedupe_provenance),
         ("fallback merge", fallback_merge),
         ("hostless url", hostless_url),
@@ -398,6 +403,117 @@ fn host_diversity() -> Result<(), String> {
         ],
         || format!("{:?}", urls),
     )
+}
+
+/// The draw of `rank_v06.json`: a long question whose answer page is first in the engine order
+/// and behind a prose page on the lexical score.
+fn natural_rank() -> Result<(), String> {
+    let doc = json(FIX_RANK06);
+    let query = doc["natural_query"].as_str().unwrap_or("");
+    let draw = drawn_rows(&doc["natural_draw"]);
+    want(draw.len() == 6, || format!("{} rows", draw.len()))?;
+    want(util::is_natural_question(query), || {
+        "the question read as keywords".into()
+    })?;
+    let prose = util::row_score(query, &draw[3]);
+    let answer = util::row_score(query, &draw[0]);
+    want(prose > answer, || format!("{} vs {}", prose, answer))?;
+    let got = util::rank(query, draw);
+    let urls: Vec<&str> = got.iter().map(|r| r.url.as_str()).collect();
+    want(
+        urls.first().copied() == Some("https://encyclopaedia.example/wiki/Kestrel_Bridge"),
+        || format!("{:?}", urls),
+    )?;
+    want(urls.get(5).copied() == Some("https://example.com/b"), || {
+        format!("{:?}", urls)
+    })?;
+    // the fused route carries the caller's own order, so the position prior is not applied twice
+    let fused = util::rank_with(query, drawn_rows(&doc["natural_draw"]), |_| 0);
+    want(
+        fused.first().map(|r| r.url.as_str()) == Some("https://blog.example/notes/bridge-engineering"),
+        || format!("{:?}", fused.first().map(|r| r.url.clone())),
+    )?;
+    // a long question is read through the snippet, so the pool still holds the answer
+    let pool = util::pick_on_topic(query, drawn_rows(&doc["natural_draw"]));
+    want(pool.len() == 4, || format!("{} rows in the pool", pool.len()))?;
+    want(pool.iter().any(|r| r.url.contains("Kestrel_Bridge")), || {
+        "the on-topic pool dropped the answer page".into()
+    })
+}
+
+/// Four articles of one host stay in the primary tier on a multi-hop question, and two on a
+/// keyword query.
+fn natural_spread() -> Result<(), String> {
+    let doc = json(FIX_RANK06);
+    let query = doc["diversity_query"].as_str().unwrap_or("");
+    let short = doc["short_query"].as_str().unwrap_or("");
+    let four = util::rank(query, drawn_rows(&doc["diversity_draw"]));
+    let urls: Vec<&str> = four.iter().map(|r| r.url.as_str()).collect();
+    want(urls.len() == 5, || format!("{} rows", urls.len()))?;
+    want(
+        urls.get(3).copied() == Some("https://one.example/treaty/4")
+            && urls.get(4).copied() == Some("https://two.example/notes"),
+        || format!("{:?}", urls),
+    )?;
+    let two = util::rank(short, drawn_rows(&doc["diversity_draw"]));
+    let short_urls: Vec<&str> = two.iter().map(|r| r.url.as_str()).collect();
+    want(short_urls.get(2).copied() == Some("https://two.example/notes"), || {
+        format!("{:?}", short_urls)
+    })
+}
+
+/// The grammar filter, as the two bands it is meant to serve: a short technical query keeps every
+/// word that names its subject, and a question loses the words that do not.
+fn grammar_words() -> Result<(), String> {
+    for q in [
+        "serde rename_all attribute",
+        "git worktree add",
+        "django migrations squash",
+        "sql wal",
+        "rust into trait",
+        "nvv4l2decoder drop-frame-interval",
+    ] {
+        let terms = util::query_terms(q);
+        let kept = util::content_terms(q);
+        if q == "rust into trait" {
+            want(kept == vec!["rust", "trait"], || format!("{:?}", kept))?;
+        } else {
+            want(kept == terms, || format!("{} lost a term: {:?}", q, kept))?;
+        }
+    }
+    let q = "which of the following statements about the city is true";
+    want(util::content_terms(q) == vec!["statements", "city", "true"], || {
+        format!("{:?}", util::content_terms(q))
+    })?;
+    // a query made only of grammar words keeps them: the search still has words to look for
+    let only = "what is that with from";
+    want(util::content_terms(only) == util::query_terms(only), || {
+        format!("{:?}", util::content_terms(only))
+    })?;
+    // Turkish is not English grammar, and `is` is not a word it has
+    want(
+        util::content_terms("django şğüöçı istanbul rehberi")
+            == vec!["django", "istanbul", "rehberi"],
+        || "a Turkish query lost a word".into(),
+    )
+}
+
+/// A snippet is worth four points however much of the question it repeats.
+fn snippet_cap() -> Result<(), String> {
+    let q = "alpha bravo charlie delta echo foxtrot golf hotel india";
+    let nine = Row::raw(
+        "Notes",
+        "https://example.org/notes",
+        "delta and golf, bravo, hotel, india, echo, charlie, foxtrot, alpha",
+    );
+    let band = util::coverage(q, &nine);
+    want(band.total == 9 && band.strong == 0, || format!("{:?}", band))?;
+    let stuffed = util::row_score(q, &nine);
+    want(stuffed == 4, || format!("the snippet band was worth {}", stuffed))?;
+    let titled = Row::raw("Alpha bravo charlie", "https://example.org/alpha-bravo", "");
+    want(util::row_score(q, &titled) > stuffed, || {
+        "a title hit lost to prose".into()
+    })
 }
 
 fn dedupe_provenance() -> Result<(), String> {

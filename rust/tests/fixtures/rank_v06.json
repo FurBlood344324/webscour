@@ -1,0 +1,75 @@
+{
+  "natural_query": "which engineer designed the bridge that carries the road across the river and opened in 1937",
+  "natural_draw": [
+    {
+      "title": "Kestrel Bridge",
+      "url": "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+      "snippet": "The span was designed by an engineer and carries the road across the river; it opened in 1937",
+      "engines": ["brave", "bing"]
+    },
+    {
+      "title": "Sign in to your account",
+      "url": "https://example.org/login",
+      "snippet": "",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Bridge news",
+      "url": "https://news.example/bridge",
+      "snippet": "the latest bridge headlines",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Bridge engineering notes",
+      "url": "https://blog.example/notes/bridge-engineering",
+      "snippet": "engineers design bridges and every bridge carries a road across a river",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Road and river crossings",
+      "url": "https://blog.example/notes/crossings",
+      "snippet": "carries the traffic where a road meets a river, opened for use",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Totally unrelated",
+      "url": "https://example.com/b",
+      "snippet": "nothing to do with it",
+      "engines": ["brave"]
+    }
+  ],
+  "diversity_query": "which three treaties were signed at the conference that ended the war in the same city",
+  "short_query": "treaty conference",
+  "diversity_draw": [
+    {
+      "title": "Treaty of the conference 1",
+      "url": "https://one.example/treaty/1",
+      "snippet": "signed at the conference that ended the war",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Treaty of the conference 2",
+      "url": "https://one.example/treaty/2",
+      "snippet": "signed at the conference that ended the war",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Treaty of the conference 3",
+      "url": "https://one.example/treaty/3",
+      "snippet": "signed at the conference that ended the war",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Treaty of the conference 4",
+      "url": "https://one.example/treaty/4",
+      "snippet": "signed at the conference that ended the war",
+      "engines": ["brave"]
+    },
+    {
+      "title": "Something else",
+      "url": "https://two.example/notes",
+      "snippet": "",
+      "engines": ["brave"]
+    }
+  ]
+}
