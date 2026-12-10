@@ -167,6 +167,13 @@ cargo clippy --release --all-targets
 The eval is a release-time measurement, not a gate: 40 labelled queries, hit at 3, median latency.
 `rust/REPORT.md` holds the evidence and the decisions behind the dependency choices.
 
+## Benchmarks
+
+Reproducible blind retrieval benchmarks against public Hugging Face datasets
+(`openbenchmarks/OB-Company-News`, `google/simpleqa-verified`, `google/frames-benchmark`,
+`openbenchmarks/OB-Code-WebSearch`), a `raw-searxng` baseline, and a drop-in
+`youdotcom-oss/web-search-api-evals` sampler live in [`benchmarks/`](benchmarks/README.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
