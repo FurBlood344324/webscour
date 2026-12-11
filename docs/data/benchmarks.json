@@ -3,14 +3,16 @@
     "purpose": "Single source of truth for every chart, ledger table and hero KPI on this site.",
     "update": [
       "Edit suites/{id}/values/{series}/{metric}. Nothing else needs to change.",
-      "Series ids are raw, v05 and v06. Add a series entry and it appears in legends and tables.",
+      "Series ids are raw, v05 and v06, and the cold blind held-out rows do not move until a 0.7.0 run is added as its own series.",
+      "release.groups drives the What moved panel: paired dev A/B rows for the current release, not a held-out series.",
       "Hero cards read simpleqa.url10, frames.url5, internal.hit3 and the bare/cost fields of simpleqa.",
-      "Run python3 -m json.tool data/benchmarks.json before committing."
+      "Run python3 -m json.tool data/benchmarks.json before committing.",
+      "release.groups rows carry the published delta; from and to are the rounded endpoints, so a reader never has to subtract two rounded numbers."
     ],
     "nulls": "null means not measured for that series. Charts print n/r and draw no bar."
   },
   "schema": 1,
-  "generated": "2026-12-10",
+  "generated": "2026-12-11",
   "currency": "USD",
   "series": [
     {
@@ -36,6 +38,111 @@
       "note": "Three-band natural-question IR (Short/Medium/Long), diacritic folding, SERP hygiene"
     }
   ],
+  "release": {
+    "version": "0.7.0",
+    "released": "2026-12-11",
+    "headline": "What moved in 0.7.0",
+    "cost_per_1k": 0.0,
+    "groups": [
+      {
+        "id": "internal-v1",
+        "label": "Internal v1 / short tech and docs",
+        "scope": "dev split, n=40",
+        "rows": [
+          {
+            "metric": "Hit@3",
+            "from": 80.0,
+            "to": 82.5,
+            "delta": 2.5,
+            "unit": "%"
+          }
+        ],
+        "note": "Same suite as plate D, whose 0.6.0 row is 80.0."
+      },
+      {
+        "id": "internal-v2",
+        "label": "Internal v2 / Turkish, comparison, research, debugging",
+        "scope": "dev split, n=30",
+        "rows": [
+          {
+            "metric": "Hit@3",
+            "from": 76.7,
+            "to": 80.0,
+            "delta": 3.3,
+            "unit": "%"
+          },
+          {
+            "metric": "Rank 1",
+            "from": 56.7,
+            "to": 60.0,
+            "delta": 3.3,
+            "unit": "%"
+          },
+          {
+            "metric": "rg --files-with-matches",
+            "from": 40.02,
+            "to": 1.55,
+            "delta": -38.47,
+            "unit": "s",
+            "better": "lower"
+          }
+        ],
+        "note": "The ripgrep flag question was a 40.02 s miss; the manual lane answers it at rank 1 in 1.55 s."
+      },
+      {
+        "id": "window",
+        "label": "Same-window A/B / 0.6.0 vs 0.7.0 plain",
+        "scope": "SimpleQA Verified dev, n=30",
+        "rows": [
+          {
+            "metric": "URL@1",
+            "from": 33.3,
+            "to": 43.3,
+            "delta": 10.0,
+            "unit": "%"
+          }
+        ],
+        "note": "One window, one IP, both releases on the same 30 questions."
+      },
+      {
+        "id": "verify",
+        "label": "Zero-noise paired A/B / 0.7.0 plain vs --verify",
+        "scope": "SimpleQA Verified dev, n=30, identical cached search rows",
+        "rows": [
+          {
+            "metric": "AR@1",
+            "from": 26.7,
+            "to": 36.7,
+            "delta": 10.0,
+            "unit": "%"
+          },
+          {
+            "metric": "AR@5",
+            "from": 50.0,
+            "to": 60.0,
+            "delta": 10.0,
+            "unit": "%"
+          },
+          {
+            "metric": "AR@10",
+            "from": 63.3,
+            "to": 66.7,
+            "delta": 3.3,
+            "unit": "%"
+          },
+          {
+            "metric": "URL@1",
+            "from": 63.3,
+            "to": 66.7,
+            "delta": 3.3,
+            "unit": "%"
+          }
+        ],
+        "overhead_ms": 550,
+        "note": "Both sides read the same cached rows, so the page fetch is the only variable."
+      }
+    ]
+  },
   "suites": {
     "simpleqa": {
       "name": "SimpleQA Verified",
