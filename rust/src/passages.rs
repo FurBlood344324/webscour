@@ -577,6 +577,22 @@ pub fn verify_top_rows<W: FnMut(&str)>(
     rerank_with_passages(query, rows, &fetched)
 }
 
+/// Wikimedia and Internet Archive expect an honest tool UA with a contact URL rather than a
+/// browser string.
+fn page_ua(url: &str) -> &'static str {
+    let host = util::host_of(url);
+    if host.ends_with("wikipedia.org")
+        || host.ends_with("wikidata.org")
+        || host.ends_with("wikimedia.org")
+        || host.ends_with("wiktionary.org")
+        || host.ends_with("web.archive.org")
+    {
+        crate::net::ARCHIVE_UA
+    } else {
+        crate::net::UA
+    }
+}
+
 /// One page as text, or the reason it was not read. Never panics into the caller, and never
 /// follows redirects so a public search result cannot bounce into a loopback or private host.
 fn fetch_page_text(url: &str) -> Result<String, String> {
@@ -587,7 +603,7 @@ fn fetch_page_text(url: &str) -> Result<String, String> {
     let agent: ureq::Agent = config.into();
     let mut resp = agent
         .get(url)
-        .header("User-Agent", crate::net::UA)
+        .header("User-Agent", page_ua(url))
         .header(
             "Accept",
             "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1",

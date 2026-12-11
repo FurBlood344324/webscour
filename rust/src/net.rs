@@ -159,7 +159,18 @@ pub fn http_as(
 
 /// GET and parse JSON, with the failure named by the source that asked.
 pub fn get_json(url: &str, accept: Option<&str>, timeout: u64) -> Result<serde_json::Value, FetchError> {
-    let resp = http(url, None, accept, timeout)?;
+    get_json_as(url, accept, timeout, UA)
+}
+
+/// GET and parse JSON with an explicit User-Agent (used for Wikimedia and archive hosts whose
+/// policy expects an honest tool UA with a contact URL rather than a browser string).
+pub fn get_json_as(
+    url: &str,
+    accept: Option<&str>,
+    timeout: u64,
+    ua: &str,
+) -> Result<serde_json::Value, FetchError> {
+    let resp = http_as(url, None, accept, timeout, ua)?;
     serde_json::from_str(&resp.body).map_err(|e| FetchError::new(format!("invalid JSON: {}", e)))
 }
 

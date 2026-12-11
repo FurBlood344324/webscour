@@ -1329,7 +1329,7 @@ pub fn wikipedia(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
         limit,
         util::quote_plus(query)
     );
-    let doc = net::get_json(&url, Some(JSON_ACCEPT), net::TIMEOUT)?;
+    let doc = net::get_json_as(&url, Some(JSON_ACCEPT), net::TIMEOUT, net::ARCHIVE_UA)?;
     let mut rows = parse_wikipedia(&doc);
     rows.truncate(limit);
     Ok(rows)
@@ -1347,7 +1347,7 @@ pub fn wikidata(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
         limit,
         util::quote_plus(&clean_entity_query(query))
     );
-    let doc = net::get_json(&url, Some(JSON_ACCEPT), net::TIMEOUT)?;
+    let doc = net::get_json_as(&url, Some(JSON_ACCEPT), net::TIMEOUT, net::ARCHIVE_UA)?;
     Ok(wikidata_rows(&doc, limit))
 }
 
