@@ -49,6 +49,147 @@ fn sel(css: &str) -> Selector {
     Selector::parse(css).expect("static selector")
 }
 
+/// Text of a page as a reader sees it, one block per line.
+///
+/// This is the reader the second stage works on: a result snippet is what an engine chose to show,
+/// while the page behind it carries the sentence that answers. Scripts, styles and the site
+/// furniture around the content (a nav, a header, a footer, an aside, a form, a button) are not
+/// text a reader came for, so they are skipped rather than scored. Block tags end a line, which is
+/// what keeps `The tower is 330 metres tall.` and `It was finished in 1889.` from arriving as one
+/// mashed sentence with no boundary between them.
+///
+/// The content container is preferred in the order `<article>`, `<main>`, `<body>`, the document
+/// root: a page that marks its content once is read once, and a page that marks nothing is still
+/// read whole. A container is only trusted when it carries more than 120 characters, because
+/// an empty `<article>` wrapper on a doorway page is not the page's content.
+pub fn extract_text(html_body: &str) -> String {
+    let doc = Html::parse_document(html_body);
+    for css in ["article", "main"] {
+        let s = sel(css);
+        for el in doc.select(&s) {
+            let text = block_text(el);
+            if text.chars().count() > MIN_CONTENT_CHARS {
+                return text;
+            }
+        }
+    }
+    let body = sel("body");
+    if let Some(el) = doc.select(&body).next() {
+        let text = block_text(el);
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    block_text(doc.root_element())
+}
+
+/// A content container is trusted only above this many characters.
+const MIN_CONTENT_CHARS: usize = 120;
+
+/// Tags whose text is never content: code the browser runs, styling, site furniture, and the
+/// controls a reader clicks rather than reads. `title` and `head` are here so the document-root
+/// fallback does not answer with the page's own tab label.
+fn non_content(name: &str) -> bool {
+    matches!(
+        name,
+        "script"
+            | "style"
+            | "noscript"
+            | "nav"
+            | "header"
+            | "footer"
+            | "aside"
+            | "svg"
+            | "form"
+            | "button"
+            | "template"
+            | "title"
+            | "head"
+    )
+}
+
+/// Tags that end a line of text, so two paragraphs never read as one sentence.
+fn block_boundary(name: &str) -> bool {
+    matches!(
+        name,
+        "p" | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "li"
+            | "tr"
+            | "td"
+            | "th"
+            | "div"
+            | "section"
+            | "blockquote"
+            | "pre"
+    )
+}
+
+/// The text of one element, block boundaries kept as newlines.
+fn block_text(el: ElementRef<'_>) -> String {
+    let mut raw = String::new();
+    walk_text(el, &mut raw);
+    collapse_lines(&raw)
+}
+
+fn walk_text(el: ElementRef<'_>, out: &mut String) {
+    for child in el.children() {
+        if let Some(t) = child.value().as_text() {
+            push_word(out, t);
+            continue;
+        }
+        let Some(e) = ElementRef::wrap(child) else {
+            continue;
+        };
+        let name = e.value().name();
+        if non_content(name) {
+            continue;
+        }
+        let block = block_boundary(name);
+        if block {
+            end_line(out);
+        }
+        walk_text(e, out);
+        if block {
+            end_line(out);
+        }
+    }
+}
+
+/// One text node, squeezed, separated from what came before it by one space.
+fn push_word(out: &mut String, raw: &str) {
+    let squeezed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if squeezed.is_empty() {
+        return;
+    }
+    if let Some(last) = out.chars().last() {
+        if last != '\n' && last != ' ' {
+            out.push(' ');
+        }
+    }
+    out.push_str(&squeezed);
+}
+
+fn end_line(out: &mut String) {
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+/// Trim every line, drop the empty ones, and fold each kept line's inner whitespace.
+fn collapse_lines(raw: &str) -> String {
+    let lines: Vec<String> = raw
+        .split('\n')
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines.join("\n")
+}
+
 /// All elements matching `css`, in document order.
 fn all<'a>(doc: &'a Html, css: &str) -> Vec<ElementRef<'a>> {
     let s = sel(css);
@@ -212,6 +353,61 @@ mod tests {
         assert_eq!(rows[0].title, "Example title");
         assert_eq!(rows[0].url, "https://example.org/x");
         assert_eq!(rows[0].snippet, "Snippet text here.");
+    }
+
+    #[test]
+    fn extract_text_keeps_the_content_and_drops_the_chrome() {
+        let page = r#"<html><head><title>Tab label</title><style>.x { color: red; }</style></head><body>
+<header>Site header</header>
+<nav>Home About Contact</nav>
+<article>
+<h1>Cold start latency</h1>
+<p>Lambda cold starts add <b>hundreds</b> of milliseconds to the first request of a scale-out.</p>
+<p>Provisioned concurrency keeps a warm pool, so the first request after a deploy is answered at once.</p>
+</article>
+<footer>Copyright 2024 Example</footer>
+<script>var x = 1; document.write("tracker");</script>
+</body></html>"#;
+        let text = extract_text(page);
+        assert!(text.contains("Cold start latency"), "{:?}", text);
+        assert!(
+            text.contains("Provisioned concurrency keeps a warm pool"),
+            "{:?}",
+            text
+        );
+        // Inline markup is joined, not split by the tag.
+        assert!(
+            text.contains("Lambda cold starts add hundreds of milliseconds"),
+            "{:?}",
+            text
+        );
+        for junk in [
+            "Site header",
+            "Home About Contact",
+            "Copyright",
+            "var x",
+            "color: red",
+            "Tab label",
+        ] {
+            assert!(!text.contains(junk), "{:?} leaked into {:?}", junk, text);
+        }
+        // Block boundaries: the heading is a line of its own, and so is each paragraph.
+        assert_eq!(text.lines().count(), 3, "{:?}", text);
+    }
+
+    #[test]
+    fn extract_text_prefers_main_and_falls_back_to_the_body() {
+        let page = r#"<html><body><nav>Menu</nav><main>
+<p>A main element is the content container even when the page carries no article, and this
+paragraph is long enough to be trusted as the page's own content rather than a fragment.</p>
+</main><p>Outside the main element.</p></body></html>"#;
+        let text = extract_text(page);
+        assert!(text.contains("content container"), "{:?}", text);
+        assert!(!text.contains("Outside the main element"), "{:?}", text);
+        assert!(!text.contains("Menu"), "{:?}", text);
+
+        let body_only = r#"<html><body><div><p>Short page.</p></div><aside>Related</aside></body></html>"#;
+        assert_eq!(extract_text(body_only), "Short page.");
     }
 
     #[test]
