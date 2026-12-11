@@ -1,5 +1,5 @@
 /* =========================================================================
-   webscour specimen 0.6 / page behaviour
+   webscour specimen 0.7 / page behaviour
    No dependencies, no build step. Charts read data/benchmarks.json and fall
    back to the inline copy when the page is opened from disk.
    ========================================================================= */
@@ -570,7 +570,8 @@
     { flag: 'crossref', g: 'academic', service: 'api.crossref.org', note: 'DOI metadata, merges with arXiv rows', cmd: 'wsc search "attention is all you need" --source crossref' },
     { flag: 'europepmc', g: 'academic', service: 'europepmc.org', note: 'life sciences literature', cmd: 'wsc search "crispr off-target" --source europepmc' },
     { flag: 'pubmed', g: 'academic', service: 'NCBI E-utilities', note: 'biomedical index', cmd: 'wsc search "glp-1 receptor agonist" --source pubmed' },
-    { flag: 'wikipedia', g: 'academic', service: 'MediaWiki API', note: 'plain text extract, no infobox noise', cmd: 'wsc search "bell labs" --source wikipedia' },
+    { flag: 'wikipedia', g: 'academic', service: 'MediaWiki API', note: 'search snippet, tags stripped; narrow factual intent', cmd: 'wsc search "bell labs" --source wikipedia' },
+    { flag: 'wikidata', g: 'academic', service: 'www.wikidata.org wbsearchentities', note: 'entity Q-id, label and one-line description', cmd: 'wsc search "ada lovelace" --source wikidata' },
     { flag: 'hf', g: 'academic', service: 'Hugging Face Hub', note: 'models, not spaces or datasets', cmd: 'wsc search "sentence-transformers" --source hf' },
 
     { flag: 'pypi', g: 'packages', service: 'pypi.org', note: 'name, version, summary', cmd: 'wsc search "httpx" --source pypi' },
@@ -663,7 +664,10 @@
         if (stamp) stamp.textContent = 'bundled copy';
       }
     }
-    if (!window.fetch) { use(fallback, true); return; }
+    // A page opened from disk cannot fetch a sibling file: the browser refuses the
+    // request before it starts. Skip it and read the inline copy instead, so the
+    // console stays clean in both deployments.
+    if (!window.fetch || location.protocol === 'file:') { use(fallback, true); return; }
     fetch('data/benchmarks.json', { cache: 'no-store' })
       .then(function (res) {
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -870,6 +874,7 @@
 
   function noiseData(data) {
     var ids = ['simpleqa', 'frames', 'obnews', 'obcode'];
+    var lastShort = data.series[data.series.length - 1].short;
     var bareRows = [];
     var latencyRows = [];
     ids.forEach(function (id) {
@@ -884,7 +889,7 @@
       var lastBare = bare[data.series[data.series.length - 1].id];
       bareRows.push({
         label: suite.name,
-        tag: isNum(lastBare) ? fmtAbs(lastBare, '%') + '% bare' : '0.6.0 n/r',
+        tag: isNum(lastBare) ? fmtAbs(lastBare, '%') + '% bare' : lastShort + ' n/r',
         tagSignal: isNum(lastBare) && lastBare === 0,
         values: bare,
         max: 8,
@@ -894,7 +899,7 @@
       var lastLatency = latency[data.series[data.series.length - 1].id];
       latencyRows.push({
         label: suite.name,
-        tag: isNum(lastLatency) ? null : '0.6.0 not run',
+        tag: isNum(lastLatency) ? null : lastShort + ' not run',
         values: latency,
         max: 6000,
         unit: 'ms',
@@ -922,7 +927,7 @@
       chartBlock(data, {
         rows: bareRows,
         max: 8,
-        note: 'Axis 0 to 8 percent. 0.6.0 hits 0.0% bare-root noise across SimpleQA, FRAMES and OB-Company-News (0.33% on OB-Code single-shot).'
+        note: 'Axis 0 to 8 percent. ' + lastShort + ' hits 0.0% bare-root noise across SimpleQA, FRAMES and OB-Company-News (0.33% on OB-Code single-shot).'
       }) +
       '<div class="table-scroll"><table class="ledger"><caption>Foreign-script share, percent</caption><thead>' + foreignHead +
       '</thead><tbody>' + foreignBody + '</tbody></table></div>' +
@@ -975,9 +980,57 @@
       '</div>';
   }
 
-  function renderMoves(data) {
-    var wrap = $('#moves');
-    if (!wrap) return;
+  /* The What moved panel: release groups from data.release, so every number on
+     it is traceable to release.groups in data/benchmarks.json. The old
+     series-difference cards stay as the fallback for a data file without it. */
+
+  function moveAbs(value, unit) {
+    if (unit === 's') return value.toFixed(2) + ' s';
+    if (unit === '$') return '$' + value.toFixed(2);
+    return value.toFixed(1) + '%';
+  }
+
+  function moveDelta(from, to, unit, given) {
+    var diff = isNum(given) ? given : to - from;
+    var digits = unit === 's' ? 2 : 1;
+    var suffix = unit === '%' ? 'pp' : unit === 's' ? ' s' : '';
+    var mark = diff > 0 ? '+' : diff < 0 ? '-' : '';
+    return mark + Math.abs(diff).toFixed(digits) + suffix;
+  }
+
+  function renderReleaseGroups(data, wrap) {
+    var release = data.release;
+    if (!release || !release.groups) return false;
+    var cost = isNum(release.cost_per_1k) ? '$' + release.cost_per_1k.toFixed(2) + ' / 1k' : '';
+    wrap.innerHTML = release.groups.map(function (group) {
+      var rows = (group.rows || []).map(function (row) {
+        if (!isNum(row.from) || !isNum(row.to)) return '';
+        var diff = isNum(row.delta) ? row.delta : row.to - row.from;
+        var good = row.better === 'lower' ? diff < 0 : diff > 0;
+        return '<li class="move-row">' +
+          '<span class="move-metric">' + esc(row.metric) + '</span>' +
+          '<span class="move-from">' + moveAbs(row.from, row.unit) + '</span>' +
+          '<span class="move-arrow" aria-hidden="true">to</span>' +
+          '<span class="move-to">' + moveAbs(row.to, row.unit) + '</span>' +
+          '<span class="move-delta' + (good ? '' : ' is-down') + '">' +
+          moveDelta(row.from, row.to, row.unit, row.delta) + '</span>' +
+          '</li>';
+      }).join('');
+      var extra = isNum(group.overhead_ms)
+        ? '<p class="move-extra">' + group.overhead_ms + ' ms median overhead' + (cost ? ' / ' + cost : '') + '</p>'
+        : '';
+      return '<li class="move">' +
+        '<p class="move-label">' + esc(group.label) + '</p>' +
+        (group.scope ? '<p class="move-scope">' + esc(group.scope) + '</p>' : '') +
+        '<ul class="move-rows">' + rows + '</ul>' +
+        extra +
+        (group.note ? '<p class="move-note">' + esc(group.note) + '</p>' : '') +
+        '</li>';
+    }).join('');
+    return true;
+  }
+
+  function renderSeriesMoves(data, wrap) {
     var picks = [
       { suite: 'simpleqa', metric: 'url1', label: 'SimpleQA / URL@1' },
       { suite: 'frames', metric: 'url5', label: 'FRAMES / URL@5' },
@@ -999,10 +1052,17 @@
         '<span class="move-arrow" aria-hidden="true">to</span>' +
         '<span class="move-to">' + fmtAbs(to, '%') + '</span></p>' +
         '<p class="move-delta' + (down ? ' is-down' : '') + '">' +
-        fmtDelta(to - from, '%') + ' vs 0.5.0 / ' +
+        fmtDelta(to - from, '%') + ' vs ' + esc(data.series[1].short) + ' / ' +
         (isNum(raw) ? fmtDelta(to - raw, '%') + ' vs raw' : 'no raw baseline') +
         '</p></li>';
     }).join('');
+  }
+
+  function renderMoves(data) {
+    var wrap = $('#moves');
+    if (!wrap) return;
+    if (renderReleaseGroups(data, wrap)) return;
+    renderSeriesMoves(data, wrap);
   }
 
   function renderMethod(data) {
