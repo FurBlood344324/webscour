@@ -102,13 +102,17 @@ pub fn split_windows(text: &str, max_chars: usize) -> Vec<String> {
     }
     let mut windows: Vec<String> = Vec::new();
     let mut current = String::new();
+    // The width of `current` is read on every unit, so it is carried rather than counted.
+    let mut current_chars = 0usize;
     for unit in sentence_units(text) {
-        if unit.chars().count() < MIN_WINDOW_CHARS {
+        let unit_chars = unit.chars().count();
+        if unit_chars < MIN_WINDOW_CHARS {
             continue;
         }
-        if unit.chars().count() > max_chars {
+        if unit_chars > max_chars {
             if !current.is_empty() {
                 windows.push(std::mem::take(&mut current));
+                current_chars = 0;
             }
             let mut parts = cut_long(&unit, max_chars);
             windows.append(&mut parts);
@@ -118,23 +122,26 @@ pub fn split_windows(text: &str, max_chars: usize) -> Vec<String> {
             }
             continue;
         }
-        let joined = current.chars().count() + 1 + unit.chars().count();
+        let joined = current_chars + 1 + unit_chars;
         let prose_join = current.ends_with(['.', '?', '!']);
         if current.is_empty() {
             current = unit;
+            current_chars = unit_chars;
         } else if prose_join && joined <= max_chars {
             current.push(' ');
             current.push_str(&unit);
+            current_chars = joined;
         } else {
             windows.push(std::mem::take(&mut current));
             current = unit;
+            current_chars = unit_chars;
             if windows.len() >= MAX_WINDOWS {
                 windows.truncate(MAX_WINDOWS);
                 return windows;
             }
         }
     }
-    if !current.is_empty() && current.chars().count() >= MIN_WINDOW_CHARS {
+    if !current.is_empty() && current_chars >= MIN_WINDOW_CHARS {
         windows.push(current);
     }
     windows.truncate(MAX_WINDOWS);
@@ -142,30 +149,40 @@ pub fn split_windows(text: &str, max_chars: usize) -> Vec<String> {
 }
 
 /// The page text as sentence-shaped units, in reading order.
+///
+/// A unit ends after `.`, `?` or `!` when whitespace (or the end of the line) follows it, which
+/// is read on the line's own bytes: no per-line character vector, and every unit is a slice
+/// that is squeezed once by [`push_unit`].
 fn sentence_units(text: &str) -> Vec<String> {
     let mut units: Vec<String> = Vec::new();
     for line in text.split('\n') {
-        let chars: Vec<char> = line.chars().collect();
-        let mut cur = String::new();
-        for (i, ch) in chars.iter().enumerate() {
-            cur.push(*ch);
+        let mut chars = line.char_indices().peekable();
+        let mut start = 0usize;
+        while let Some((at, ch)) = chars.next() {
             let ends = matches!(ch, '.' | '?' | '!')
                 && chars
-                    .get(i + 1)
-                    .map(|c| c.is_whitespace())
+                    .peek()
+                    .map(|(_, next)| next.is_whitespace())
                     .unwrap_or(true);
             if ends {
-                push_unit(&mut units, &cur);
-                cur.clear();
+                let end = at + ch.len_utf8();
+                push_unit(&mut units, &line[start..end]);
+                start = end;
             }
         }
-        push_unit(&mut units, &cur);
+        push_unit(&mut units, &line[start..]);
     }
     units
 }
 
 fn push_unit(units: &mut Vec<String>, raw: &str) {
-    let squeezed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut squeezed = String::with_capacity(raw.len());
+    for word in raw.split_whitespace() {
+        if !squeezed.is_empty() {
+            squeezed.push(' ');
+        }
+        squeezed.push_str(word);
+    }
     if !squeezed.is_empty() {
         units.push(squeezed);
     }
@@ -175,11 +192,13 @@ fn push_unit(units: &mut Vec<String>, raw: &str) {
 fn cut_long(unit: &str, max_chars: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut current = String::new();
+    let mut current_chars = 0usize;
     for word in unit.split_whitespace() {
         let word_len = word.chars().count();
         if word_len > max_chars {
             if !current.is_empty() {
                 out.push(std::mem::take(&mut current));
+                current_chars = 0;
             }
             // A single token wider than the window: take it in max_chars slices rather than
             // dropping it, so a long url inside a sentence cannot hide the rest of the page.
@@ -189,15 +208,18 @@ fn cut_long(unit: &str, max_chars: usize) -> Vec<String> {
             }
             continue;
         }
-        let joined = current.chars().count() + 1 + word_len;
+        let joined = current_chars + 1 + word_len;
         if current.is_empty() {
             current = word.to_string();
+            current_chars = word_len;
         } else if joined <= max_chars {
             current.push(' ');
             current.push_str(word);
+            current_chars = joined;
         } else {
             out.push(std::mem::take(&mut current));
             current = word.to_string();
+            current_chars = word_len;
         }
     }
     if !current.is_empty() {
