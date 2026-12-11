@@ -160,15 +160,22 @@ fn walk_text(el: ElementRef<'_>, out: &mut String) {
     }
 }
 
-/// One text node, squeezed, separated from what came before it by one space.
+/// One text node, squeezed, separated from what came before it by one space unless it opens with
+/// closing/trailing punctuation (`<em>45</em>%` stays `45%`, not `45 %`).
 fn push_word(out: &mut String, raw: &str) {
     let squeezed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if squeezed.is_empty() {
         return;
     }
-    if let Some(last) = out.chars().last() {
-        if last != '\n' && last != ' ' {
-            out.push(' ');
+    let starts_punct = matches!(
+        squeezed.chars().next(),
+        Some(',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '%')
+    );
+    if !starts_punct {
+        if let Some(last) = out.chars().last() {
+            if last != '\n' && last != ' ' {
+                out.push(' ');
+            }
         }
     }
     out.push_str(&squeezed);
