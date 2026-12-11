@@ -1,6 +1,6 @@
 pkgbase = webscour
 	pkgdesc = Keyless web search CLI for agents: local SearXNG first, scraper fallbacks, structured sources
-	pkgver = 0.2.0
+	pkgver = 0.7.0
 	pkgrel = 1
 	url = https://github.com/FurBlood344324/webscour
 	arch = x86_64
@@ -8,7 +8,7 @@ pkgbase = webscour
 	license = MIT
 	makedepends = cargo
 	depends = gcc-libs
-	source = webscour-0.2.0.crate::https://crates.io/api/v1/crates/webscour/0.2.0/download
-	sha256sums = SKIP
+	source = webscour-0.7.0.crate::https://crates.io/api/v1/crates/webscour/0.7.0/download
+	sha256sums = 55a44785ef79ce5d0249a3a96f89b2c6f7f7ea03324dded6785950bff7aa5bb9
 
 pkgname = webscour
