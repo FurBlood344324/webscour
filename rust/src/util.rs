@@ -434,9 +434,19 @@ pub fn should_auto_decompose(query: &str) -> bool {
 ///
 /// This is a text-folding helper, not a transliteration: `ß` is the one accepted expansion, and
 /// `æ`, `œ` and `þ` stay as they are because they name a letter rather than decor a Latin one.
+///
+/// ASCII takes a byte-wise path: no ASCII character is in the folding table and no ASCII
+/// character lowercases to a combining mark, so the two paths produce the same bytes for it.
 pub fn fold_latin_diacritics(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
+        if ch.is_ascii() {
+            out.push(ch.to_ascii_lowercase());
+            continue;
+        }
         for low in ch.to_lowercase() {
             if matches!(low, '\u{0300}'..='\u{036F}') {
                 continue;
