@@ -17,11 +17,12 @@ use crate::html;
 use crate::row::Row;
 use crate::util;
 
-/// Read cap for one page: enough for an article, small enough that ten of them are still cheap.
-pub const MAX_PAGE_BYTES: usize = 256 * 1024;
+/// Read cap for one page: half a megabyte reaches the main body of long encyclopaedia pages while
+/// keeping memory and latency bounded.
+pub const MAX_PAGE_BYTES: usize = 512 * 1024;
 
-/// The width of one passage. A snippet is about this long; a window is what a reader can scan.
-pub const PASSAGE_MAX_CHARS: usize = 240;
+/// The width of one verified passage window, in characters.
+pub const PASSAGE_MAX_CHARS: usize = 360;
 
 /// How many rows `--verify` reads when the caller names no count.
 pub const DEFAULT_VERIFY_TOP: usize = 3;
@@ -36,7 +37,7 @@ pub const FETCH_TIMEOUT_SECS: u64 = 4;
 const MIN_WINDOW_CHARS: usize = 25;
 
 /// The most windows one page may contribute, so a huge page stays instant.
-const MAX_WINDOWS: usize = 200;
+const MAX_WINDOWS: usize = 500;
 
 /// Suffixes a page cannot answer in: the fetch would download a file, not read a page.
 const BINARY_SUFFIXES: [&str; 6] = [".pdf", ".zip", ".tar.gz", ".png", ".jpg", ".mp4"];
@@ -117,9 +118,10 @@ pub fn split_windows(text: &str, max_chars: usize) -> Vec<String> {
             continue;
         }
         let joined = current.chars().count() + 1 + unit.chars().count();
+        let prose_join = current.ends_with(['.', '?', '!']);
         if current.is_empty() {
             current = unit;
-        } else if joined <= max_chars {
+        } else if prose_join && joined <= max_chars {
             current.push(' ');
             current.push_str(&unit);
         } else {
@@ -309,28 +311,75 @@ fn has_money(text: &str) -> bool {
         .any(|word| !word.is_empty() && MONEY_MARKS.contains(&word))
 }
 
-/// The best window of a page against the snippet already shown.
-///
-/// The current snippet is scored with the same function, and a window is returned only when it
-/// scores strictly higher and reaches at least 2 points. That is the whole safety rule: a good
-/// snippet is never replaced by a worse one, and a page that says nothing about the query changes
-/// nothing.
+/// The best novel window of a page against the snippet already shown.
 pub fn best_passage(query: &str, page_text: &str, current_snippet: &str) -> Option<(String, i32)> {
+    best_passage_for_title(query, "", page_text, current_snippet)
+}
+
+/// Title-aware passage selection: query terms NOT already named in the page's title are the
+/// question's predicate (e.g. `garden`, `carved`, `created`, `deputy`), so windows carrying those
+/// predicate terms and matching the question's answer shape outrank generic intro paragraphs that
+/// only repeat the page's subject.
+fn best_passage_for_title(
+    query: &str,
+    title: &str,
+    page_text: &str,
+    current_snippet: &str,
+) -> Option<(String, i32)> {
     let current = score_passage(query, current_snippet);
-    let mut best: Option<(String, i32)> = None;
+    let cur_norm = util::fold_latin_diacritics(current_snippet);
+    let title_norm = util::fold_latin_diacritics(title);
+    let q_low = query.to_ascii_lowercase();
+    let terms = folded_terms(query);
+    let has_title = !title_norm.trim().is_empty();
+    let mut best: Option<(String, i32, i32)> = None;
     for window in split_windows(page_text, PASSAGE_MAX_CHARS) {
-        let score = score_passage(query, &window);
+        let win_norm = util::fold_latin_diacritics(&window);
+        if cur_norm.chars().count() >= 40 {
+            let probe: String = win_norm.chars().take(48).collect();
+            if !probe.is_empty() && cur_norm.contains(&probe) {
+                continue;
+            }
+        }
+        let base = score_passage(query, &window);
+        if base < 2 {
+            continue;
+        }
+        // Predicate terms (absent from the page title) carry 5 pts each; subject terms already
+        // named in the title carry 1 pt each so an intro repeating the title cannot beat the
+        // body paragraph that actually answers the question.
+        let mut rank_val = 0i32;
+        for t in &terms {
+            if term_hit(&win_norm, t) {
+                let in_title = has_title && term_hit(&title_norm, t);
+                rank_val += if in_title { 1 } else { 5 };
+                if !term_hit(&cur_norm, t) {
+                    rank_val += 2;
+                }
+            }
+        }
+        let shape_pts = if (asks_time(&q_low) && has_year(&win_norm))
+            || (asks_money(&q_low) && has_money(&win_norm))
+            || (asks_count(&q_low) && win_norm.chars().any(|c| c.is_ascii_digit()))
+        {
+            4
+        } else {
+            0
+        };
+        rank_val += shape_pts;
         let better = match &best {
-            Some((_, seen)) => score > *seen,
+            Some((_, seen_rank, seen_base)) => {
+                rank_val > *seen_rank || (rank_val == *seen_rank && base > *seen_base)
+            }
             None => true,
         };
         if better {
-            best = Some((window, score));
+            best = Some((window, rank_val, base));
         }
     }
-    let (text, score) = best?;
-    if score > current && score >= 2 {
-        Some((text, score))
+    let (text, rank_val, base) = best?;
+    if base > current || (has_title && rank_val >= 7) {
+        Some((text, base))
     } else {
         None
     }
@@ -385,16 +434,25 @@ pub fn rerank_with_passages(
     let mut gains: Vec<(usize, i32)> = Vec::new();
     for (idx, page_text) in fetched {
         let idx = *idx;
-        if idx >= rows.len() || gains.iter().any(|(seen, _)| *seen == idx) {
+        if idx >= rows.len()
+            || page_text.trim().is_empty()
+            || gains.iter().any(|(seen, _)| *seen == idx)
+        {
             continue;
         }
         let current = score_passage(query, &rows[idx].snippet);
         let mut delta = 0;
-        if let Some((text, score)) = best_passage(query, page_text, &rows[idx].snippet) {
-            delta = score - current;
-            rows[idx].snippet = text;
+        if let Some((text, score)) =
+            best_passage_for_title(query, &rows[idx].title, page_text, &rows[idx].snippet)
+        {
+            delta = (score - current).max(0);
+            rows[idx].passage = Some(text.clone());
+            if rows[idx].snippet.trim().chars().count() < 40 {
+                rows[idx].snippet = text;
+            }
         }
-        let gain = passage_evidence_gain(query, page_text, &rows[idx].snippet, delta);
+        let evidence_text = rows[idx].passage.as_deref().unwrap_or(&rows[idx].snippet);
+        let gain = passage_evidence_gain(query, page_text, evidence_text, delta);
         gains.push((idx, gain));
     }
     if gains.is_empty() {
@@ -408,15 +466,20 @@ pub fn rerank_with_passages(
             .unwrap_or(0)
     };
     // The movable slots are exactly the inspected rows' positions, so a row whose page was read
-    // trades places only with another row whose page was read. Nothing else can shift.
+    // trades places only with another row whose page was read. An earlier rank keeps a modest
+    // position prior (+4 per slot) so a verified #1 page is only displaced by a clearly stronger
+    // answer page, never by a 1-2 point length difference.
     let mut slots: Vec<usize> = gains.iter().map(|(idx, _)| *idx).collect();
     slots.sort_unstable();
-    let mut by_gain = slots.clone();
-    // A stable sort by descending gain: equal gains keep the order the engines gave them.
-    by_gain.sort_by_key(|idx| std::cmp::Reverse(gain_of(*idx)));
+    let slot_count = slots.len();
+    let mut by_gain: Vec<(usize, usize)> = slots.iter().copied().enumerate().collect();
+    by_gain.sort_by_key(|&(pos, idx)| {
+        let prior = ((slot_count - 1 - pos) as i32) * 4;
+        std::cmp::Reverse(gain_of(idx) + prior)
+    });
     let mut cells: Vec<Option<Row>> = rows.into_iter().map(Some).collect();
     let mut picked: Vec<Row> = Vec::with_capacity(by_gain.len());
-    for idx in &by_gain {
+    for (_, idx) in &by_gain {
         if let Some(row) = cells[*idx].take() {
             picked.push(row);
         }
