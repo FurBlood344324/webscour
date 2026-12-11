@@ -21,8 +21,9 @@ use crate::util;
 /// keeping memory and latency bounded.
 pub const MAX_PAGE_BYTES: usize = 512 * 1024;
 
-/// The width of one verified passage window, in characters.
-pub const PASSAGE_MAX_CHARS: usize = 360;
+/// The width of one verified passage window, in characters (up to two non-overlapping windows
+/// are combined into `Row::passage`, capped at `row::PASSAGE`).
+pub const PASSAGE_MAX_CHARS: usize = 280;
 
 /// How many rows `--verify` reads when the caller names no count.
 pub const DEFAULT_VERIFY_TOP: usize = 3;
@@ -316,10 +317,11 @@ pub fn best_passage(query: &str, page_text: &str, current_snippet: &str) -> Opti
     best_passage_for_title(query, "", page_text, current_snippet)
 }
 
-/// Title-aware passage selection: query terms NOT already named in the page's title are the
-/// question's predicate (e.g. `garden`, `carved`, `created`, `deputy`), so windows carrying those
-/// predicate terms and matching the question's answer shape outrank generic intro paragraphs that
-/// only repeat the page's subject.
+/// Title-aware passage selection with two-window MMR diversity: query terms NOT already named in
+/// the page's title are the question's predicate (`garden`, `carved`, `created`, `deputy`), so
+/// windows carrying those predicate terms and matching the question's answer shape outrank generic
+/// intro paragraphs. When a second distinct window covers additional query terms or reaches strong
+/// predicate relevance, both windows are joined (in reading order) up to `row::PASSAGE` chars.
 fn best_passage_for_title(
     query: &str,
     title: &str,
@@ -332,8 +334,21 @@ fn best_passage_for_title(
     let q_low = query.to_ascii_lowercase();
     let terms = folded_terms(query);
     let has_title = !title_norm.trim().is_empty();
-    let mut best: Option<(String, i32, i32)> = None;
-    for window in split_windows(page_text, PASSAGE_MAX_CHARS) {
+
+    struct Cand {
+        order: usize,
+        text: String,
+        norm: String,
+        rank_val: i32,
+        base: i32,
+        hits: Vec<bool>,
+    }
+
+    let mut cands: Vec<Cand> = Vec::new();
+    for (order, window) in split_windows(page_text, PASSAGE_MAX_CHARS)
+        .into_iter()
+        .enumerate()
+    {
         let win_norm = util::fold_latin_diacritics(&window);
         if cur_norm.chars().count() >= 40 {
             let probe: String = win_norm.chars().take(48).collect();
@@ -345,12 +360,12 @@ fn best_passage_for_title(
         if base < 2 {
             continue;
         }
-        // Predicate terms (absent from the page title) carry 5 pts each; subject terms already
-        // named in the title carry 1 pt each so an intro repeating the title cannot beat the
-        // body paragraph that actually answers the question.
         let mut rank_val = 0i32;
+        let mut hits = Vec::with_capacity(terms.len());
         for t in &terms {
-            if term_hit(&win_norm, t) {
+            let h = term_hit(&win_norm, t);
+            hits.push(h);
+            if h {
                 let in_title = has_title && term_hit(&title_norm, t);
                 rank_val += if in_title { 1 } else { 5 };
                 if !term_hit(&cur_norm, t) {
@@ -367,22 +382,63 @@ fn best_passage_for_title(
             0
         };
         rank_val += shape_pts;
-        let better = match &best {
-            Some((_, seen_rank, seen_base)) => {
-                rank_val > *seen_rank || (rank_val == *seen_rank && base > *seen_base)
+        cands.push(Cand {
+            order,
+            text: window,
+            norm: win_norm,
+            rank_val,
+            base,
+            hits,
+        });
+    }
+    if cands.is_empty() {
+        return None;
+    }
+    let first_idx = cands
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, c)| (c.rank_val, c.base, std::cmp::Reverse(c.order)))
+        .map(|(i, _)| i)?;
+    let first = &cands[first_idx];
+    if !(first.base > current || (has_title && first.rank_val >= 7)) {
+        return None;
+    }
+    // Optional second distinct passage (MMR diversity): rewards covering query terms missed by the
+    // first passage while avoiding near-duplicate text. Zero extra network or fetch cost.
+    let first_probe: String = first.norm.chars().take(48).collect();
+    let second_idx = cands
+        .iter()
+        .enumerate()
+        .filter(|&(i, c)| {
+            if i == first_idx || c.rank_val < 5 {
+                return false;
             }
-            None => true,
-        };
-        if better {
-            best = Some((window, rank_val, base));
+            let p: String = c.norm.chars().take(48).collect();
+            !p.is_empty() && !first.norm.contains(&p) && !c.norm.contains(&first_probe)
+        })
+        .max_by_key(|(_, c)| {
+            let extra_terms = c
+                .hits
+                .iter()
+                .zip(first.hits.iter())
+                .filter(|(&h, &f)| h && !f)
+                .count() as i32;
+            (c.rank_val + extra_terms * 4, c.base, std::cmp::Reverse(c.order))
+        })
+        .map(|(i, _)| i);
+
+    let combined = match second_idx {
+        Some(si) if has_title => {
+            let second = &cands[si];
+            if first.order <= second.order {
+                format!("{} ... {}", first.text, second.text)
+            } else {
+                format!("{} ... {}", second.text, first.text)
+            }
         }
-    }
-    let (text, rank_val, base) = best?;
-    if base > current || (has_title && rank_val >= 7) {
-        Some((text, base))
-    } else {
-        None
-    }
+        _ => first.text.clone(),
+    };
+    Some((combined, first.base))
 }
 
 /// How much a page is worth moving up: its coverage of the query, plus how much better its best
