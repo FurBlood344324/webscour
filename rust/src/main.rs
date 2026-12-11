@@ -10,6 +10,7 @@ use std::io::Write;
 use webscour::backends;
 use webscour::cache;
 use webscour::net::{self, FetchError};
+use webscour::passages;
 use webscour::row::Row;
 use webscour::search;
 use webscour::selftest;
@@ -21,7 +22,8 @@ type GhSearch = fn(&str, usize) -> Result<(Vec<Row>, Option<String>), FetchError
 const MAIN_DOC: &str = "wsc - keyless search from the command line, with small output. Linux.
 
     wsc search \"<query>\" [--source SRC] [--limit N] [--category C] [--fresh [--since D]]
-                        [--broad] [--deep] [--cache-ttl SECS] [--no-cache] [--json]
+                        [--broad] [--deep] [--verify [--verify-top N]]
+                        [--cache-ttl SECS] [--no-cache] [--json]
     wsc --self-test
     wsc --version
 
@@ -43,7 +45,18 @@ web` only) asks GitHub repositories, Hacker News or that specialist source as we
 Answers are cached under $XDG_CACHE_HOME/web/cache with category lifetimes (news 5m, web 20m,
 stable docs 1d, man/rfc 7d); `--cache-ttl SECS` or WSC_CACHE_TTL overrides the lifetime, and
 `--no-cache` or WSC_NO_CACHE=1 skips the cache. Output is the answer: stderr carries failures
-only.";
+only.
+
+`--verify` reads the top pages of the answer and keeps the passage that answers. It works on any
+source that returns urls (web, research, code, hn, so, wikipedia, the keyless sources), because it
+runs after the answer, not instead of it: 3 pages by default, `--verify-top N` for 1 to 5, fetched
+in parallel with a 4 second budget each and at most 256 KB of each page. A row's snippet is
+replaced only when a passage of its page scores strictly better than the snippet the engine gave,
+and the rows whose pages answered are promoted among themselves; nothing else moves. Rows that are
+already an abstract (man, rfc, arxiv), binary urls (.pdf and the like) and pages behind a 403, 429
+or timeout keep their snippet exactly as it was, so the flag can improve an answer and never break
+one. It runs after the cache, so a normal run stays untouched and a cached answer can still be
+upgraded. Off by default: it costs one request per row.";
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -97,6 +110,8 @@ struct SearchArgs {
     verbose: bool,
     broad: bool,
     deep: bool,
+    verify: bool,
+    verify_top: usize,
     no_cache: bool,
     cache_ttl: Option<u64>,
 }
@@ -144,6 +159,8 @@ fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
         verbose: false,
         broad: false,
         deep: false,
+        verify: false,
+        verify_top: passages::DEFAULT_VERIFY_TOP,
         no_cache: false,
         cache_ttl: None,
     };
@@ -180,6 +197,18 @@ fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
             "--fresh" => a.fresh = true,
             "--broad" => a.broad = true,
             "--deep" => a.deep = true,
+            "--verify" => a.verify = true,
+            "--verify-top" => {
+                let v = take("--verify-top")?;
+                // Clamped in i64 and only then narrowed, the way `--limit` is: a negative count
+                // would become a huge usize if it were cast first.
+                let n = v
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid --verify-top {:?}", v))?;
+                a.verify_top = n.clamp(1, passages::MAX_VERIFY_TOP as i64) as usize;
+                // Asking how many pages to read is asking to read them.
+                a.verify = true;
+            }
             "--no-cache" => a.no_cache = true,
             "--cache-ttl" => {
                 let v = take("--cache-ttl")?;
@@ -321,7 +350,7 @@ fn cmd_search(argv: &[String]) -> i32 {
         None
     };
     if let Some(hit) = hit {
-        return finish(&a, &hit.rows, &hit.note);
+        return finish(&a, hit.rows, &hit.note);
     }
 
     let mut results: Vec<Row> = Vec::new();
@@ -339,7 +368,7 @@ fn cmd_search(argv: &[String]) -> i32 {
             eprintln!("no fresh results (Google News and BBC RSS both empty for this query)");
             return 2;
         }
-        return finish(&a, &results, &note);
+        return finish(&a, results, &note);
     }
 
     match a.source.as_str() {
@@ -457,11 +486,21 @@ fn cmd_search(argv: &[String]) -> i32 {
         eprintln!("no results");
         return 2;
     }
-    finish(&a, &results, &note)
+    finish(&a, results, &note)
 }
 
-fn finish(a: &SearchArgs, results: &[Row], note: &Option<String>) -> i32 {
-    print!("{}", net::render(results, a.json));
+fn finish(a: &SearchArgs, results: Vec<Row>, note: &Option<String>) -> i32 {
+    // The second stage runs here, after the draw and after any cache write: a plain run stays
+    // exactly as it was, a cached answer can still be upgraded on demand, and a page that fails
+    // to load leaves its row intact.
+    let results = if a.verify {
+        passages::verify_top_rows(&a.query, results, a.verify_top, a.verbose, &mut |line| {
+            eprintln!("{}", line)
+        })
+    } else {
+        results
+    };
+    print!("{}", net::render(&results, a.json));
     if let Some(n) = note {
         if a.json {
             eprintln!("-- {}", n);
@@ -637,6 +676,38 @@ mod tests {
         assert!(parse_search(&args(&["x", "--no-cache", "--broad"])).unwrap().broad);
         assert!(!parse_search(&args(&["x"])).unwrap().no_cache);
         assert!(parse_search(&args(&["x", "--cache"])).is_err());
+    }
+
+    #[test]
+    fn the_verify_flags_parse_and_clamp() {
+        let a = parse_search(&args(&["x", "--verify"])).unwrap();
+        assert!(a.verify);
+        assert_eq!(a.verify_top, passages::DEFAULT_VERIFY_TOP);
+        assert_eq!(a.source, "web", "--verify changed the source");
+        assert!(!parse_search(&args(&["x"])).unwrap().verify);
+
+        let a = parse_search(&args(&["x", "--verify-top", "5"])).unwrap();
+        assert!(a.verify, "--verify-top did not enable the pass");
+        assert_eq!(a.verify_top, 5);
+        assert_eq!(
+            parse_search(&args(&["x", "--verify-top=1"])).unwrap().verify_top,
+            1
+        );
+        // Clamped into 1..=5, and a negative count is not cast into a huge usize.
+        assert_eq!(
+            parse_search(&args(&["x", "--verify-top", "0"])).unwrap().verify_top,
+            1
+        );
+        assert_eq!(
+            parse_search(&args(&["x", "--verify-top", "99"])).unwrap().verify_top,
+            passages::MAX_VERIFY_TOP
+        );
+        assert_eq!(
+            parse_search(&args(&["x", "--verify-top", "-4"])).unwrap().verify_top,
+            1
+        );
+        assert!(parse_search(&args(&["x", "--verify-top", "two"])).is_err());
+        assert!(parse_search(&args(&["x", "--verify-top"])).is_err());
     }
 
     #[test]

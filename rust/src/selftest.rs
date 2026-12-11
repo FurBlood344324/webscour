@@ -9,6 +9,7 @@ use crate::backends;
 use crate::cache;
 use crate::html;
 use crate::net;
+use crate::passages;
 use crate::row::Row;
 use crate::sources;
 use crate::util;
@@ -103,6 +104,9 @@ fn checks() -> Vec<Check> {
         ("wikidata entities", wikidata_entities),
         ("cli flag shape", cli_flag_shape),
         ("cache ttl table", cache_ttl_table),
+        ("answer shape bonus", answer_shape_bonus),
+        ("long question decomp", long_question_decomp),
+        ("local passage verify", local_passage_verify),
         ("openalex", openalex),
         ("crossref", crossref),
         ("arxiv api date", arxiv_api),
@@ -956,6 +960,49 @@ fn cache_ttl_table() -> Result<(), String> {
     want(
         cache::resolve_ttl(Some(60), Some("999"), "man", "") == 60,
         || "cli ttl did not override env/table".into(),
+    )
+}
+
+fn answer_shape_bonus() -> Result<(), String> {
+    let row = Row::raw(
+        "Marie Curie biography",
+        "https://en.wikipedia.org/wiki/Marie_Curie",
+        "Marie Curie won the Nobel Prize in 1903.",
+    );
+    want(
+        util::answer_shape_bonus("When did Marie Curie win the Nobel Prize?", &row) >= 2,
+        || "temporal + entity answer shape missed".into(),
+    )?;
+    want(
+        util::answer_shape_bonus("marie curie nobel 1903", &row) == 0,
+        || "keyword query got natural answer_shape_bonus".into(),
+    )
+}
+
+fn long_question_decomp() -> Result<(), String> {
+    let q = "As of July 2024, which city hosted the 1900 Olympics? And who won the first marathon held in Paris?";
+    want(util::should_auto_decompose(q), || "multi-clause natural question did not trigger auto decomp".into())?;
+    want(!util::should_auto_decompose("rust tokio select macro"), || "short keyword query triggered auto decomp".into())?;
+    let angles = backends::decompose_query(q);
+    want(angles.len() >= 2 && angles[0] == q, || format!("unexpected angles: {:?}", angles))
+}
+
+fn local_passage_verify() -> Result<(), String> {
+    let html_doc = "<html><body><nav>Home Menu</nav><article><p>Intro filler text for the article body that is long enough to trust the article tag over navigation chrome.</p><p>Acme raised $45 million in Series B funding in 2025 to scale its Rust search engine.</p></article></body></html>";
+    let text = html::extract_text(html_doc);
+    want(!text.contains("Home Menu") && text.contains("$45 million"), || text.clone())?;
+    let rows = vec![
+        Row::raw("Acme overview", "https://example.org/a", "Learn more about Acme."),
+        Row::raw("Acme funding", "https://example.org/b", "Company news archive."),
+    ];
+    let out = passages::rerank_with_passages(
+        "How much funding did Acme raise in 2025?",
+        rows,
+        &[(0, "Welcome to our homepage.".into()), (1, text)],
+    );
+    want(
+        out[0].url == "https://example.org/b" && out[0].snippet.contains("$45 million"),
+        || format!("passage verify failed: {:?}", out[0]),
     )
 }
 

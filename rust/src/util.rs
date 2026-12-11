@@ -270,6 +270,110 @@ pub fn is_natural_question(query: &str) -> bool {
 /// Where a query stops being a keyword phrase and starts being a question.
 const NATURAL_QUESTION_WORDS: usize = 7;
 
+/// The clause marks of a written question: the punctuation that separates one thing asked from
+/// the next, each taken with the space that follows it, so the `?` that closes a one-clause
+/// question and the decimal point in `3.5` are not clause breaks.
+const CLAUSE_MARKS: [&str; 5] = [". ", "? ", "; ", ": ", " * "];
+
+/// The phrases that pin a question to a period or a premise instead of asking for one. They
+/// narrow what counts as an answer and add nothing an index can be asked for, which is why the
+/// decomposition strips them instead of sending them.
+const CONSTRAINT_MARKS: [&str; 4] = [
+    "as of ",
+    "between the years",
+    "the year in which",
+    "assuming ",
+];
+
+/// The phrases that ask for a calculation rather than a page. No index returns the sum, so the
+/// shape is measured here and the rows can only supply the numbers it is made of.
+const ARITHMETIC_MARKS: [&str; 4] = [
+    "sum of",
+    "how many more",
+    "difference between",
+    "total number of",
+];
+
+/// The length at which a single-clause question is asked from two angles instead of one. The
+/// measured basis is the recall curve: from 31 words on, nothing in the top ten answered, so the
+/// band under it is covered as well.
+const AUTO_DECOMPOSE_WORDS: usize = 26;
+
+/// The measurable shape of a question: how long it is, how many things it asks, and whether it
+/// carries a constraint or an arithmetic step.
+///
+/// Read once and shared, so the ranker and the decomposition cannot disagree about what counts as
+/// a long question: the words decide how much of the question a page can carry, and the clauses
+/// decide whether the question is one thing asked or several.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionShape {
+    /// Words as written, whitespace separated.
+    pub words: usize,
+    /// Non-empty stretches between the clause marks. At least one for a non-empty question.
+    pub clauses: usize,
+    /// Carries a constraint phrase (`as of July 2024`, `assuming`).
+    pub has_constraints: bool,
+    /// Carries an arithmetic phrase (`sum of`, `how many more`).
+    pub has_arithmetic: bool,
+}
+
+/// The non-empty clauses of a question, in the order they were written and trimmed.
+///
+/// A clause is what the query would be if it asked one thing: the segments between the clause
+/// marks. `a. b` is two questions asked in one line and `a. ` is one, so the count is of non-empty
+/// segments and never of the marks. An empty query has no clauses; a query with no mark at all has
+/// one, which is the single thing it asks.
+pub fn question_clauses(query: &str) -> Vec<String> {
+    // A sentinel that no query carries, so the five marks can be replaced in one pass each and
+    // the splits cannot interact.
+    let mut marked = query.to_string();
+    for mark in CLAUSE_MARKS {
+        marked = marked.replace(mark, "\u{1}");
+    }
+    let clauses: Vec<String> = marked
+        .split('\u{1}')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect();
+    if clauses.is_empty() && !query.trim().is_empty() {
+        return vec![query.trim().to_string()];
+    }
+    clauses
+}
+
+/// The shape of a question: its words, its clauses and the two phrase classes that decide whether
+/// it is one lookup or a chain.
+///
+/// The counts are lexical on purpose. A model reading the question would answer it instead of
+/// fetching it, and the one thing the route needs to know is whether the words as written can be
+/// asked of an index at all.
+pub fn question_shape(query: &str) -> QuestionShape {
+    // The trailing space lets a constraint phrase at the very end of the question match the same
+    // way it does in the middle, so `... as of` and `... as of July` read alike.
+    let lower = format!("{} ", query.to_lowercase());
+    QuestionShape {
+        words: query.split_whitespace().count(),
+        clauses: question_clauses(query).len(),
+        has_constraints: CONSTRAINT_MARKS.iter().any(|mark| lower.contains(mark)),
+        has_arithmetic: ARITHMETIC_MARKS.iter().any(|mark| lower.contains(mark)),
+    }
+}
+
+/// Whether the plain web route should ask this query from two angles instead of one.
+///
+/// Only a natural question qualifies: a keyword query is a subject and one look answers it, while
+/// a sentence of 26 words or more, or one that asks two things, dilutes its own subject past what
+/// a single draw returns. Below both marks the query is one request, because the extra draw costs a
+/// second of the shared pace budget and buys nothing on a question an index can already read.
+pub fn should_auto_decompose(query: &str) -> bool {
+    if !is_natural_question(query) {
+        return false;
+    }
+    let shape = question_shape(query);
+    shape.words >= AUTO_DECOMPOSE_WORDS || shape.clauses >= 2
+}
+
 /// A lowercased copy of `s` with the common Latin diacritics folded to their base ASCII letter.
 ///
 /// A title or a snippet is written the way its language writes it (`Weekly Shōnen Jump`,
@@ -1450,6 +1554,171 @@ fn content_words(query: &str) -> Vec<String> {
     without_stopwords(terms(query))
 }
 
+/// The twelve month names, lowercase. A month is a date anchor and never an entity, so it is kept
+/// out of both the entity tokens and the compressed core of a question.
+const MONTHS: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// The question words a capital letter cannot turn into an entity. `Which` opens a sentence and
+/// names nothing, so the entity reader drops it the way the content reader drops `what`.
+const QUESTION_WORDS: [&str; 9] = [
+    "who", "what", "when", "where", "which", "why", "how", "whom", "whose",
+];
+
+/// The band a four-digit number has to fall in to read as a year. A number outside it is a page
+/// id, a product number or a count, and a snippet carrying one is not thereby dated.
+const YEAR_MIN: u32 = 1500;
+const YEAR_MAX: u32 = 2099;
+
+/// The most words a compressed angle may carry. Seven is the longest phrase that still reads as
+/// one subject to an engine; past that the words start competing with the question they came from.
+const CORE_WORDS: usize = 7;
+
+/// One whitespace token without the punctuation that glues it to its neighbours: `(NYU)`, `1937,`
+/// and `join?` are the words `NYU`, `1937` and `join`. Only the edges are touched, so `Dvořák's`
+/// keeps the apostrophe that the title also carries.
+fn clean_word(raw: &str) -> &str {
+    raw.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// A four-digit year in the band a snippet may answer with. `1500..=2099` holds every year a
+/// question asks about and excludes the small integers and the long ids a snippet also carries.
+fn is_year(word: &str) -> bool {
+    word.len() == 4
+        && matches!(word.parse::<u32>(), Ok(year) if (YEAR_MIN..=YEAR_MAX).contains(&year))
+}
+
+/// The proper-noun tokens a question names after its first word, in the order it names them.
+///
+/// The first word is skipped because a sentence capitalises it for grammar, not for naming:
+/// `Which` and `Beyoncé` are told apart by position, not by letter. What remains is a capitalised
+/// token of three characters or more that is not a content stopword, a month or a question word,
+/// which is the whole definition of an entity this tool can read without a model.
+///
+/// An initialism is not one of them. `LED` in `Who invented the blue LED?` is written in capitals
+/// because the word is spelled out and not because the thing has a name a title can carry: the
+/// keyword band already matches it exactly, and reading it as an entity promoted a generic blog
+/// titled `Blue LED history` over the article that answered the question. A capitalised name has
+/// a lowercase letter after its first character; an initialism has none.
+pub fn query_entities(query: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (at, raw) in query.split_whitespace().enumerate() {
+        if at == 0 {
+            continue;
+        }
+        let word = clean_word(raw);
+        match word.chars().next() {
+            Some(first)
+                if first.is_ascii_uppercase()
+                    && word.chars().count() >= 3
+                    && word.chars().skip(1).any(|c| c.is_ascii_lowercase()) => {}
+            _ => continue,
+        }
+        let low = word.to_lowercase();
+        if CONTENT_STOPWORDS.contains(&low.as_str())
+            || MONTHS.contains(&low.as_str())
+            || QUESTION_WORDS.contains(&low.as_str())
+        {
+            continue;
+        }
+        if out.iter().any(|seen| seen.to_lowercase() == low) {
+            continue;
+        }
+        out.push(word.to_string());
+    }
+    out
+}
+
+/// Which tokens of a question are scaffolding: the `as of <month> <year>` anchor, the
+/// `between the years` window, the `assuming` premise.
+///
+/// They say when or under what premise the question is asked and name nothing the answer has to
+/// carry, so the compressed core drops them whole, including the month and the year that belong to
+/// the anchor rather than to the subject. A year anywhere else in the question is kept.
+fn scaffolding_mask(lower: &[String]) -> Vec<bool> {
+    let mut mask = vec![false; lower.len()];
+    for at in 0..lower.len() {
+        let word = |step: usize| lower.get(at + step).map(String::as_str).unwrap_or("");
+        if word(0) == "as" && word(1) == "of" {
+            mask[at] = true;
+            mask[at + 1] = true;
+            let mut step = 2;
+            if MONTHS.contains(&word(step)) {
+                mask[at + step] = true;
+                step += 1;
+            }
+            if is_year(word(step)) {
+                mask[at + step] = true;
+            }
+        } else if word(0) == "between" && word(1) == "the" && word(2) == "years" {
+            mask[at] = true;
+            mask[at + 1] = true;
+            mask[at + 2] = true;
+        } else if word(0) == "assuming" {
+            mask[at] = true;
+        }
+    }
+    mask
+}
+
+/// The compressed core of a long question: the entities, the years and the content words it
+/// carries, in its own order and capped at [`CORE_WORDS`].
+///
+/// A question of thirty words wraps four or five of them around the thing it is really about (`as
+/// of July 2024, which protagonist of a 1957 play ...`). The wrapper is what dilutes the draw: the
+/// constraint words are not asked of any index and they make the phrase rarer than the answer, so
+/// the core is what the question is about without them. `None` when nothing survives, when one
+/// word is all that is left, or when the question is already its own core, so a caller that wants
+/// an extra angle falls back to its own reading instead of asking the same words twice.
+pub fn compressed_query(query: &str) -> Option<String> {
+    let content = content_terms(query);
+    let entities = query_entities(query);
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let lower: Vec<String> = words
+        .iter()
+        .map(|word| clean_word(word).to_lowercase())
+        .collect();
+    let scaffolding = scaffolding_mask(&lower);
+    let mut kept: Vec<String> = Vec::new();
+    for (at, raw) in words.iter().enumerate() {
+        if scaffolding[at] {
+            continue;
+        }
+        let word = clean_word(raw);
+        if word.is_empty() {
+            continue;
+        }
+        let low = lower[at].as_str();
+        let named = entities.iter().any(|entity| entity.to_lowercase() == low);
+        let keep = named || is_year(word) || content.iter().any(|term| term == low);
+        if keep && !kept.iter().any(|seen| seen.to_lowercase() == low) {
+            kept.push(word.to_string());
+        }
+    }
+    kept.truncate(CORE_WORDS);
+    if kept.len() < 2 {
+        return None;
+    }
+    let core = kept.join(" ");
+    let whole = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    if core.to_lowercase() == whole.to_lowercase() {
+        return None;
+    }
+    Some(core)
+}
+
 /// How much of the query a row carries, in two bands: a term in the title or the url is strong
 /// evidence that the page is about the query, a term only in the snippet is weak, and a term
 /// nowhere is neither. `distinct` is what the query asked for, so a band can be read as a
@@ -1755,6 +2024,10 @@ fn row_score_of(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
         + exact_bonus
         + phrase_pts
         + consensus_bonus(query, row, cov)
+        // The answer shape is a natural question's signal and reads nothing on a keyword query:
+        // [`answer_shape_bonus`] returns zero before it looks at the row unless
+        // [`is_natural_question`] holds, so the keyword band is the same score it always was.
+        + answer_shape_bonus(query, row)
         + serp_echo_penalty(query, row)
         + mirror_penalty(query, row)
         + bare_root_penalty(query, row)
@@ -1809,7 +2082,171 @@ fn serp_echo_penalty(query: &str, row: &crate::row::Row) -> i32 {
     if !wanted && WORDPLAY.iter().any(|m| title.contains(m)) {
         return -4;
     }
+    // The same echo also wears a solver: a crossword and anagram host keeps one page per query it
+    // has ever seen, with the query in the path (`wordplays.com/crossword-solver/As-of-July-2024,
+    // -which-protagonist-of-a-sh...`, a live rank-2 row for a question no crossword asks). Such a
+    // page carries every word of the question by construction and answers none of it, so the url
+    // is read the way the title is, and the same word-game exemption applies.
+    let url = row.url.to_ascii_lowercase();
+    if !wanted && (url.contains("/crossword-solver/") || url.contains("wordplays.com/")) {
+        return -4;
+    }
     0
+}
+
+/// The interrogative phrases that ask for a date. `when` covers `when did` and `when was`, and the
+/// four explicit forms are there because a question that names the kind of date is the one a
+/// snippet can answer without the surrounding prose.
+const TEMPORAL_MARKS: [&str; 5] = ["when", "what year", "what date", "what day", "which year"];
+
+/// The phrases that ask for a magnitude: money raised, money owed, money paid for a company, a
+/// valuation or a share of one.
+const MONEY_MARKS: [&str; 7] = [
+    "how much",
+    "funding",
+    "raised",
+    "valuation",
+    "acquired for",
+    "price",
+    "revenue",
+];
+
+/// The phrases that ask for a count. A count is the one answer shape an integer alone can carry,
+/// so the snippet side is just a digit.
+const COUNT_MARKS: [&str; 3] = ["how many", "number of", "total"];
+
+/// The scale words and symbols that turn a bare number into a magnitude, with the leading space
+/// kept so `millionaire` is not `million`.
+const MAGNITUDE_WORDS: [&str; 4] = [" million", " billion", " trillion", " percent"];
+
+/// The answer-shape bonus: one point for a snippet answering in the shape the question asked for,
+/// and up to two for a title that names the entities the question names.
+///
+/// A natural question asks for a fact, and the fact has a shape: `when` wants a date, `how much`
+/// wants a number with a currency symbol or a scale word, `how many` wants a count. Reading the
+/// snippet for that shape is a lexical signal a page which merely repeats the question cannot
+/// earn, because the echo carries the words and only the answer carries the shape.
+///
+/// The second signal is the entity: the proper nouns a question names after its first word are
+/// what the page answering it is titled. Two of them is the strongest form this evidence can
+/// take, and the whole term is capped at three points because it is an ordering tiebreak over
+/// coverage, not a substitute for it.
+///
+/// Nothing here fires on a keyword query. [`is_natural_question`] is the first gate, and the rows
+/// the rest of the scorer refuses are refused here too: a bare root, a page in a script the
+/// question cannot read, and a row carrying no term of the question at all.
+pub fn answer_shape_bonus(query: &str, row: &crate::row::Row) -> i32 {
+    if !is_natural_question(query) {
+        return 0;
+    }
+    if is_bare_root(&row.url) || script_mismatch(query, row) || coverage(query, row).total == 0 {
+        return 0;
+    }
+    let mut bonus = title_entity_alignment(query, &row.title);
+    if snippet_answer_shape(query, row) {
+        bonus += 1;
+    }
+    bonus.min(3)
+}
+
+/// Whether the snippet carries an answer in the shape the question's interrogative asks for.
+///
+/// The three classes are read from the question and the shape from the snippet, one point in
+/// total: a snippet that answers two ways at once is a longer snippet, not a better answer.
+fn snippet_answer_shape(query: &str, row: &crate::row::Row) -> bool {
+    let asked = format!("{} ", query.to_lowercase());
+    let snippet = fold_latin_diacritics(&row.snippet);
+    if TEMPORAL_MARKS.iter().any(|mark| asked.contains(mark)) && carries_a_date(&snippet) {
+        return true;
+    }
+    if MONEY_MARKS.iter().any(|mark| asked.contains(mark)) && carries_a_magnitude(&snippet) {
+        return true;
+    }
+    if COUNT_MARKS.iter().any(|mark| asked.contains(mark))
+        && snippet.chars().any(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    false
+}
+
+/// How many of the question's entities the title names: zero, one, or two and up.
+///
+/// Folding both sides is what lets `Beyonce` find `Beyoncé` and `Dvorak` find `Dvořák`, the same
+/// way a title is matched elsewhere in this module.
+fn title_entity_alignment(query: &str, title: &str) -> i32 {
+    let entities = query_entities(query);
+    let folded = fold_latin_diacritics(title);
+    let hits = entities
+        .iter()
+        .filter(|entity| folded.contains(fold_latin_diacritics(entity).as_str()))
+        .count();
+    hits.min(2) as i32
+}
+
+/// Whether the snippet carries a date: a four-digit year in [`YEAR_MIN`]`..=`[`YEAR_MAX`], or a
+/// month name followed by a day or a year.
+fn carries_a_date(text: &str) -> bool {
+    let year = text.split(|c: char| !c.is_ascii_digit()).any(|run| {
+        run.len() == 4
+            && matches!(run.parse::<u32>(), Ok(found) if (YEAR_MIN..=YEAR_MAX).contains(&found))
+    });
+    year || month_then_a_number(text)
+}
+
+/// A month name with a day or a year inside the next few characters: `July 4` and `July 2024` are
+/// dates, and `in July` alone is not.
+fn month_then_a_number(text: &str) -> bool {
+    for month in MONTHS {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(month) {
+            let after = &text[from + at + month.len()..];
+            let dated = after
+                .chars()
+                .skip_while(|c| c.is_whitespace())
+                .take(4)
+                .any(|c| c.is_ascii_digit());
+            if dated {
+                return true;
+            }
+            from += at + month.len();
+        }
+    }
+    false
+}
+
+/// Whether the snippet carries a magnitude: a currency amount, a number with a scale word, or the
+/// short `5m` / `1.2b` spelling a financial snippet uses.
+fn carries_a_magnitude(text: &str) -> bool {
+    if text.contains(['$', '€', '£']) {
+        return true;
+    }
+    if MAGNITUDE_WORDS.iter().any(|mark| number_before(text, mark)) {
+        return true;
+    }
+    number_before(text, "%") || magnitude_short_form(text)
+}
+
+/// A digit in the six characters before `mark`, so `12%`, `5 million` and `3.4 trillion` all count
+/// and a word that merely contains the mark does not.
+fn number_before(text: &str, mark: &str) -> bool {
+    text.match_indices(mark)
+        .any(|(at, _)| text[..at].chars().rev().take(6).any(|c| c.is_ascii_digit()))
+}
+
+/// `5m` and `1.2b` as money and counts are abbreviated in a snippet: one letter after a number.
+/// The letter has to end the token, so `5 pm` and the `m` in `million` are not magnitudes.
+fn magnitude_short_form(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.char_indices().any(|(at, ch)| {
+        let short = ch == 'm' || ch == 'b';
+        let ends = !bytes.get(at + 1).is_some_and(u8::is_ascii_alphabetic);
+        let after_number = matches!(
+            text[..at].chars().next_back(),
+            Some(prev) if prev.is_ascii_digit() || prev == '.'
+        );
+        short && ends && after_number
+    })
 }
 
 /// The most a snippet match is worth, however many query terms a page's prose repeats.
@@ -4427,5 +4864,196 @@ mod tests {
             urls(&rank(q, vec![serp.clone(), answer.clone()])),
             vec![answer.url.as_str(), serp.url.as_str()]
         );
+    }
+
+    #[test]
+    fn an_answer_shaped_snippet_earns_a_bonus_the_keyword_band_never_pays() {
+        let dated = "when did the kestrel bridge open to traffic across the river";
+        assert!(is_natural_question(dated));
+        let year = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "The span opened to traffic in 1937 after four years of work",
+        );
+        assert_eq!(answer_shape_bonus(dated, &year), 1);
+        // The same row with no date in the snippet answers the question's words and nothing of
+        // its shape.
+        let undated = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "The span opened to traffic after four years of work",
+        );
+        assert_eq!(answer_shape_bonus(dated, &undated), 0);
+        // A month with a day is a date too.
+        let dated_month = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "It opened on July 4 after four years of work",
+        );
+        assert_eq!(answer_shape_bonus(dated, &dated_month), 1);
+        // A keyword query pays nothing, even when the row it is handed answers it.
+        assert_eq!(answer_shape_bonus("kestrel bridge opened", &year), 0);
+
+        let money = "how much funding did the kestrel trust raise for the bridge";
+        assert!(is_natural_question(money));
+        let funded = crate::row::Row::raw(
+            "Kestrel Trust",
+            "https://trust.example/kestrel-bridge-fund",
+            "The trust raised $4 million for the bridge in 1938",
+        );
+        assert_eq!(answer_shape_bonus(money, &funded), 1);
+        // A number with no currency and no scale word is a count, not a magnitude.
+        let counted = crate::row::Row::raw(
+            "Kestrel Trust",
+            "https://trust.example/kestrel-bridge-fund",
+            "The trust raised 4 funds for the bridge in 1938",
+        );
+        assert_eq!(answer_shape_bonus(money, &counted), 0);
+
+        let count = "how many engineers worked on the kestrel bridge across the river";
+        assert!(is_natural_question(count));
+        let twelve = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "12 engineers worked on the bridge in four years",
+        );
+        assert_eq!(answer_shape_bonus(count, &twelve), 1);
+        let spelled = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://encyclopaedia.example/wiki/Kestrel_Bridge",
+            "Twelve engineers worked on the bridge in four years",
+        );
+        assert_eq!(answer_shape_bonus(count, &spelled), 0);
+    }
+
+    #[test]
+    fn a_title_that_names_the_question_entities_earns_up_to_two_points() {
+        let named = "which Beyoncé album outsold the Renaissance record released in 2023?";
+        assert!(is_natural_question(named));
+        assert_eq!(query_entities(named), vec!["Beyoncé", "Renaissance"]);
+        let both = crate::row::Row::raw(
+            "Beyoncé Renaissance World Tour",
+            "https://music.example/tours/renaissance",
+            "the record sold 4 million copies",
+        );
+        assert_eq!(answer_shape_bonus(named, &both), 2);
+        let one = crate::row::Row::raw(
+            "The Renaissance record",
+            "https://music.example/albums/renaissance",
+            "the record sold 4 million copies",
+        );
+        assert_eq!(answer_shape_bonus(named, &one), 1);
+        let none = crate::row::Row::raw(
+            "An unrelated record",
+            "https://example.org/records/1",
+            "the record sold four copies",
+        );
+        assert_eq!(answer_shape_bonus(named, &none), 0);
+        // Two entities and an answer shape reach the cap of three and not past it.
+        let capped = "how many Beyoncé Renaissance albums sold in 2023?";
+        let sales = crate::row::Row::raw(
+            "Beyoncé Renaissance sales",
+            "https://music.example/albums/renaissance/sales",
+            "12 million copies",
+        );
+        assert_eq!(answer_shape_bonus(capped, &sales), 3);
+    }
+
+    #[test]
+    fn an_answer_shape_never_lifts_a_row_the_scorer_already_refuses() {
+        let dated = "when did the kestrel bridge open to traffic across the river";
+        // A bare root is refused before the snippet is read.
+        let root = crate::row::Row::raw(
+            "Kestrel Bridge",
+            "https://kestrelbridge.example/",
+            "opened to traffic in 1937 after four years of work",
+        );
+        assert!(is_bare_root(&root.url));
+        assert_eq!(answer_shape_bonus(dated, &root), 0);
+        // So is a row that carries no term of the question at all.
+        let off = crate::row::Row::raw(
+            "Fountain pens",
+            "https://example.org/pens",
+            "how to fill a cartridge in 1937",
+        );
+        assert_eq!(coverage(dated, &off).total, 0);
+        assert_eq!(answer_shape_bonus(dated, &off), 0);
+        // And one written in a script the question cannot read, whatever date it carries.
+        let hangul = crate::row::Row::raw(
+            "케스트럴 다리",
+            "https://ko.example.org/다리",
+            "1937년에 개통했다",
+        );
+        assert!(script_mismatch(dated, &hangul));
+        assert_eq!(answer_shape_bonus(dated, &hangul), 0);
+    }
+
+    #[test]
+    fn a_crossword_solver_page_echoing_the_question_pays_four_points() {
+        let q = "as of july 2024 which protagonist of a shakespeare play speaks the prologue";
+        let echo = crate::row::Row::raw(
+            "As of July 2024, which protagonist of a shakespeare play speaks the prologue",
+            "https://wordplays.com/crossword-solver/As-of-July-2024,-which-protagonist",
+            "",
+        );
+        assert_eq!(serp_echo_penalty(q, &echo), -4);
+        // The same page under a question that asked for a clue is the answer, not the echo.
+        assert_eq!(
+            serp_echo_penalty("shakespeare prologue crossword puzzle", &echo),
+            0
+        );
+        // A page of its own is read on its own words.
+        let article =
+            crate::row::Row::raw("Henry V", "https://encyclopaedia.example/wiki/Henry_V", "");
+        assert_eq!(serp_echo_penalty(q, &article), 0);
+    }
+
+    #[test]
+    fn the_question_shape_reads_words_clauses_constraints_and_arithmetic() {
+        let q = "as of july 2024, which club did the striker join? how many more goals did he score; what was the sum of his bonuses";
+        let shape = question_shape(q);
+        assert_eq!(shape.words, 24);
+        assert_eq!(shape.clauses, 3);
+        assert!(shape.has_constraints, "as of was not read");
+        assert!(shape.has_arithmetic, "how many more was not read");
+        // A mark with no clause after it is not a clause break.
+        let one = question_shape("what is the capital of peru?");
+        assert_eq!((one.words, one.clauses), (6, 1));
+        assert!(!one.has_constraints && !one.has_arithmetic);
+        // A keyword query is one clause of itself.
+        let keywords = question_shape("django migrations squash");
+        assert_eq!((keywords.words, keywords.clauses), (3, 1));
+        // Each mark splits, and the clause list is the segments themselves.
+        assert_eq!(
+            question_clauses(
+                "which treaty ended the war? which city signed it. which year; under what name"
+            ),
+            vec![
+                "which treaty ended the war",
+                "which city signed it",
+                "which year",
+                "under what name",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_long_or_multi_clause_question_is_decomposed_automatically() {
+        // One look answers a short question, and the second draw would cost a pace window.
+        let short = "who painted the ceiling of the sistine chapel";
+        assert!(is_natural_question(short));
+        assert!(!should_auto_decompose(short));
+        // A keyword query is never a question here, whatever it names.
+        let keywords = "django migrations squash postgres gin index";
+        assert!(!is_natural_question(keywords));
+        assert!(!should_auto_decompose(keywords));
+        // A sentence of 26 words or more is, because no index reads it whole.
+        let long = "which engineer designed the bridge that carries the road across the river and opened in nineteen thirty seven after eight years of work by the city council and the harbour board";
+        assert_eq!(question_shape(long).words, 31);
+        assert!(should_auto_decompose(long));
+        // So is a short question that asks two things.
+        let two = "which club did the striker join? how many goals did he score";
+        assert_eq!(question_shape(two).clauses, 2);
+        assert!(should_auto_decompose(two));
     }
 }

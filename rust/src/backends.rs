@@ -805,14 +805,88 @@ fn web_with_man_lane<W: FnMut(&str)>(
     (fused, hit)
 }
 
+/// The two angles the automatic route draws: the question as written, then the first angle
+/// [`decompose_query`] reads out of it that is not the question again.
+///
+/// Two is the whole budget. The compressed core is the angle a long sentence does not get as
+/// written, and a third draw would spend another second of the shared pace window on a question
+/// whose first two looks have already seen the same index.
+fn auto_two_angles(query: &str) -> Option<Vec<String>> {
+    let raw = query.trim();
+    let second = decompose_query(query)
+        .into_iter()
+        .skip(1)
+        .find(|angle| !same_angle(angle, raw))?;
+    Some(vec![raw.to_string(), second])
+}
+
+/// The automatic two-angle draw: the question and its compressed core, asked at the same moment
+/// and fused by reciprocal rank.
+///
+/// Both draws are the plain SearXNG question, because the point of the lane is a second reading of
+/// the same question and not a second source: the intent source, when there is one, still answers
+/// the raw question through the fallbacks below. The two threads share [`util::pace`]'s clock, so
+/// the pair still puts one live query a second upstream. A draw that fails is named and dropped,
+/// and the other angle still answers.
+fn auto_draw<W: FnMut(&str)>(
+    query: &str,
+    angles: &[String],
+    limit: usize,
+    category: &str,
+    verbose: bool,
+    warn: &mut W,
+) -> Vec<Row> {
+    let joins: Vec<_> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(angles.len());
+        for angle in angles {
+            handles.push(scope.spawn(move || searx_web(angle, limit, category, verbose)));
+        }
+        handles.into_iter().map(|handle| handle.join()).collect()
+    });
+    let mut draws: Vec<Vec<Row>> = Vec::with_capacity(angles.len());
+    for (angle, joined) in angles.iter().zip(joins) {
+        match joined {
+            Ok(Ok(rows)) => draws.push(rows),
+            Ok(Err(e)) => {
+                warn(&format!("backend searxng: {} (angle {:?})", e, angle));
+                draws.push(Vec::new());
+            }
+            Err(_) => {
+                warn("backend searxng: worker thread panicked");
+                draws.push(Vec::new());
+            }
+        }
+    }
+    rrf_merge(query, draws, limit)
+}
+
 /// `--source web` without `--broad`: SearXNG, one intent source beside it when the query names a
 /// subject that source answers, then the keyless fallbacks while the answer is still thin.
+///
+/// A long or multi-clause natural question is asked from two angles here, by [`auto_draw`]. Every
+/// other query, and every categorised one, stays a single request: nothing below the length and
+/// clause marks in [`util::should_auto_decompose`] pays for this.
 fn plain_web<W: FnMut(&str)>(
     query: &str,
     limit: usize,
     category: &str,
     verbose: bool,
     warn: &mut W,
+) -> Vec<Row> {
+    plain_web_with(query, limit, category, verbose, warn, true)
+}
+
+/// [`plain_web`] with the automatic two-angle draw as the caller's choice.
+///
+/// `--deep` sets it false: it has already decomposed the question into angles, and running the
+/// automatic draw inside each of them would ask the same sentence twice per angle.
+fn plain_web_with<W: FnMut(&str)>(
+    query: &str,
+    limit: usize,
+    category: &str,
+    verbose: bool,
+    warn: &mut W,
+    auto: bool,
 ) -> Vec<Row> {
     // A category is a SearXNG parameter and nothing else, so a categorised query asks no other
     // source: the intent table would answer a different question than the one asked.
@@ -839,17 +913,27 @@ fn plain_web<W: FnMut(&str)>(
             warn,
         ),
         None => {
-            let rows = match extra.first().copied() {
-                Some(name) => searx_with(query, limit, category, name, verbose, warn),
-                None => match searx_web(query, limit, category, verbose) {
-                    Ok(rows) => rows,
-                    Err(e) => {
-                        warn(&format!("backend searxng: {}", e));
-                        Vec::new()
-                    }
-                },
+            let angles = if auto && category.is_empty() && util::should_auto_decompose(query) {
+                auto_two_angles(query)
+            } else {
+                None
             };
-            (rows, false)
+            match angles {
+                Some(angles) => (auto_draw(query, &angles, limit, category, verbose, warn), false),
+                None => {
+                    let rows = match extra.first().copied() {
+                        Some(name) => searx_with(query, limit, category, name, verbose, warn),
+                        None => match searx_web(query, limit, category, verbose) {
+                            Ok(rows) => rows,
+                            Err(e) => {
+                                warn(&format!("backend searxng: {}", e));
+                                Vec::new()
+                            }
+                        },
+                    };
+                    (rows, false)
+                }
+            }
         }
     };
     // A manual page under the command's own flags is the answer, so the five-scraper chain that
@@ -952,14 +1036,126 @@ fn vs_subjects(query: &str) -> Option<(String, String)> {
     Some((left.join(" "), right.join(" ")))
 }
 
+/// The length at which a question is asked from its compressed core instead of as written. A
+/// sentence of fifteen words is already more grammar than subject, and the draws it dilutes are
+/// the ones that come back with nothing on topic.
+const LONG_QUESTION_WORDS: usize = 15;
+
+/// The length at which even a single-clause question earns a third angle: at 24 words the subject
+/// has moved far enough into the sentence that a second look at one of its clauses is worth a draw.
+const THIRD_ANGLE_WORDS: usize = 24;
+
+/// Whether a question is long or multi-clause enough to be asked from its core.
+///
+/// Both halves matter: a keyword query is a subject and one look answers it, while a sentence
+/// that wraps its subject in a premise and a constraint, or asks two things in one line, is a
+/// question no single draw reads whole.
+fn is_sentence_question(query: &str) -> bool {
+    if !util::is_natural_question(query) {
+        return false;
+    }
+    let shape = util::question_shape(query);
+    shape.words >= LONG_QUESTION_WORDS || shape.clauses >= 2
+}
+
+/// What a clause is worth as a standalone question: three points per entity it names, two per
+/// four-digit year. A clause of pure grammar scores zero and is never chosen while another clause
+/// names something.
+fn clause_weight(clause: &str) -> i32 {
+    let entities = util::query_entities(clause).len() as i32;
+    let years = clause
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|run| run.len() == 4)
+        .count() as i32;
+    entities * 3 + years * 2
+}
+
+/// Whether two angles ask the same words, whitespace and case aside: the reading
+/// [`dedupe_angles`] applies, available to the caller that has to pick one before it is pushed.
+fn same_angle(left: &str, right: &str) -> bool {
+    fn normalise(text: &str) -> String {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    }
+    normalise(left) == normalise(right)
+}
+
+/// The clause of a multi-clause question that names the most: the part that can be asked on its
+/// own as the third angle.
+///
+/// `avoid` holds the angles already in hand, so the answer is a genuinely different look at the
+/// question rather than the same words with different punctuation around them.
+fn focused_clause(query: &str, avoid: &[String]) -> Option<String> {
+    let mut clauses: Vec<(i32, String)> = util::question_clauses(query)
+        .iter()
+        .filter_map(|clause| {
+            util::compressed_query(clause).map(|core| (clause_weight(clause), core))
+        })
+        .collect();
+    // Stable, so two clauses of equal weight keep the order they were written in.
+    clauses.sort_by_key(|(weight, _)| std::cmp::Reverse(*weight));
+    clauses
+        .into_iter()
+        .map(|(_, core)| core)
+        .find(|core| !avoid.iter().any(|angle| same_angle(angle, core)))
+}
+
+/// The angle a question that needs no compression is asked from: the four longest words that carry
+/// its subject, in the order it wrote them.
+///
+/// The longest terms are the ones that carry the subject: grammar words and the short glue around
+/// them are what a long question has too many of. Tokenized on Unicode word boundaries so Turkish
+/// and other non-ASCII words stay intact. `None` when fewer than two words survive, because a
+/// one-word angle is the question's subject already.
+fn longest_terms_angle(query: &str) -> Option<String> {
+    if query.split_whitespace().count() < 5 {
+        return None;
+    }
+    let mut words: Vec<String> = Vec::new();
+    for raw in query.split_whitespace() {
+        let w = raw.trim_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '+' | '-')));
+        if w.chars().count() >= 3 {
+            let lower = w.to_lowercase();
+            if !words.iter().any(|seen| seen.to_lowercase() == lower) {
+                words.push(w.to_string());
+            }
+        }
+    }
+    let mut longest = words.clone();
+    longest.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
+    longest.truncate(4);
+    let keep: Vec<String> = words.into_iter().filter(|t| longest.contains(t)).collect();
+    if keep.len() < 2 {
+        return None;
+    }
+    Some(keep.join(" "))
+}
+
+/// The fallback angle for a question with no core of its own: the longest terms, or the
+/// documentation marker when even those do not survive. Same reading `--deep` had before the
+/// sentence shapes existed, kept for the questions it still fits.
+fn push_generic_angle(angles: &mut Vec<String>, query: &str) {
+    if let Some(angle) = longest_terms_angle(query) {
+        angles.push(angle);
+    }
+    if angles.len() < 2 {
+        angles.push(format!("{} documentation reference", query));
+    }
+}
+
 /// The angles one `--deep` question is asked from, always the question itself first.
 ///
 /// Decomposition adds a look, never a replacement: the first angle is the words as written, so
 /// the answer a caller would have got without `--deep` is always among the draws that are fused.
 /// The other angles are the shapes a question really takes - two subjects being compared, an
 /// incantation whose flags are search syntax, a long sentence whose words dilute each other, or a
-/// short term that wants the page documenting it. Pure and deterministic, so the same question
-/// asks the same three things every time, and the cache file for it means the same answer.
+/// short term that wants the page documenting it. A sentence long enough or multi-clause enough
+/// gets the shape it actually has: the entities and content words it names, without the premise
+/// and the date anchor around them, and then the one clause that names the most. Pure and
+/// deterministic, so the same question asks the same three things every time, and the cache file
+/// for it means the same answer.
 pub fn decompose_query(query: &str) -> Vec<String> {
     let query = query.trim();
     if query.is_empty() {
@@ -969,38 +1165,26 @@ pub fn decompose_query(query: &str) -> Vec<String> {
     if let Some((left, right)) = vs_subjects(query) {
         angles.push(format!("{} {} comparison benchmark", left, right));
         angles.push(format!("{} {} tradeoff", left, right));
+    } else if is_sentence_question(query) {
+        match util::compressed_query(query) {
+            Some(core) => {
+                angles.push(core);
+                let shape = util::question_shape(query);
+                if shape.clauses >= 2 || shape.words >= THIRD_ANGLE_WORDS {
+                    if let Some(clause) = focused_clause(query, &angles) {
+                        angles.push(clause);
+                    }
+                }
+            }
+            // A question that is already only its own subject has no core to ask, so the
+            // generic reading below is what it gets, exactly as it did before.
+            None => push_generic_angle(&mut angles, query),
+        }
     } else if let Some(relaxed) = relax_query(query) {
         angles.push(relaxed.clone());
         angles.push(format!("{} documentation manual", relaxed));
     } else {
-        if query.split_whitespace().count() >= 5 {
-            // The longest terms are the ones that carry the subject: grammar words and the
-            // short glue around them are what a long question has too many of. Tokenize on
-            // Unicode word boundaries so Turkish and other non-ASCII words stay intact.
-            let mut words: Vec<String> = Vec::new();
-            for raw in query.split_whitespace() {
-                let w = raw.trim_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '+' | '-')));
-                if w.chars().count() >= 3 {
-                    let lower = w.to_lowercase();
-                    if !words.iter().any(|seen| seen.to_lowercase() == lower) {
-                        words.push(w.to_string());
-                    }
-                }
-            }
-            let mut longest = words.clone();
-            longest.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
-            longest.truncate(4);
-            let keep: Vec<String> = words
-                .into_iter()
-                .filter(|t| longest.contains(t))
-                .collect();
-            if keep.len() >= 2 {
-                angles.push(keep.join(" "));
-            }
-        }
-        if angles.len() < 2 {
-            angles.push(format!("{} documentation reference", query));
-        }
+        push_generic_angle(&mut angles, query);
     }
     dedupe_angles(angles)
 }
@@ -1117,7 +1301,7 @@ pub fn deep_search<W: FnMut(&str)>(
         for (angle, buffer) in angles.iter().zip(lines.iter_mut()) {
             handles.push(scope.spawn(move || {
                 let mut warn = |text: &str| buffer.push(text.to_string());
-                plain_web(angle, depth, "", verbose, &mut warn)
+                plain_web_with(angle, depth, "", verbose, &mut warn, false)
             }));
         }
         handles
@@ -1929,5 +2113,65 @@ mod tests {
     #[test]
     fn rfc_number_accepts_hyphenated_form() {
         assert_eq!(sources::rfc_number("rfc-9438 cubic").as_deref(), Some("9438"));
+    }
+
+    #[test]
+    fn a_long_question_decomposes_into_its_core_and_one_focused_clause() {
+        let q = "As of July 2024, which club did the striker join? Which Kansas City forward led the league in 1998";
+        let angles = decompose_query(q);
+        assert_eq!(angles[0], q, "angle one is the question as written");
+        assert_eq!(
+            angles.len(),
+            3,
+            "a two-clause question earns three angles: {:?}",
+            angles
+        );
+        // The core is what the question names, without the premise or the date anchor.
+        let core = &angles[1];
+        assert!(
+            core.split_whitespace().count() <= 7,
+            "the core is not concise: {:?}",
+            core
+        );
+        assert!(core.contains("striker"), "{:?}", core);
+        assert!(
+            !core.split_whitespace().any(|word| {
+                word == "as" || word == "of" || word.eq_ignore_ascii_case("july") || word == "2024"
+            }),
+            "the scaffolding survived: {:?}",
+            core
+        );
+        // The third angle is one clause asked on its own, and it is a different question.
+        let clause = &angles[2];
+        assert!(clause.to_lowercase().contains("kansas"), "{:?}", clause);
+        assert!(
+            !same_angle(clause, core),
+            "the third angle repeated the core: {:?}",
+            angles
+        );
+        // A short comparison keeps the two angles it always had.
+        let vs = decompose_query("sqlite vs duckdb");
+        assert_eq!(vs[0], "sqlite vs duckdb");
+        assert!(vs[1].contains("comparison benchmark"), "{:?}", vs);
+    }
+
+    #[test]
+    fn only_a_long_or_multi_clause_question_gets_an_extra_angle() {
+        // An ordinary question is asked the way it always was: the longest terms of the sentence.
+        let plain = decompose_query("how do i cancel a stripe subscription in the dashboard");
+        assert_eq!(
+            plain[0],
+            "how do i cancel a stripe subscription in the dashboard"
+        );
+        assert!(plain[1].contains("subscription"), "{:?}", plain);
+        // The two-angle list is the raw question and the core, never the question twice.
+        let q = "As of July 2024, which club did the striker join? Which Kansas City forward led the league in 1998";
+        let angles = auto_two_angles(q).expect("a two-clause question is asked twice");
+        assert_eq!(angles[0], q);
+        assert_eq!(angles.len(), 2);
+        assert!(
+            !same_angle(&angles[0], &angles[1]),
+            "the draws would be one query"
+        );
     }
 }
