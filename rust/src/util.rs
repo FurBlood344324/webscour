@@ -1329,9 +1329,11 @@ fn evidence_score(query: &str, url: &str) -> i32 {
 /// characters inside a label does not (`travel` in `thriftytraveler.com`).
 fn host_names_subject(host: &str, words: &[String]) -> bool {
     host.split('.').any(|label| {
-        words
-            .iter()
-            .any(|t| !HOST_STOPWORDS.contains(&t.as_str()) && label.starts_with(t.as_str()))
+        words.iter().any(|t| {
+            t.chars().count() >= 4
+                && !HOST_STOPWORDS.contains(&t.as_str())
+                && label.starts_with(t.as_str())
+        })
     })
 }
 

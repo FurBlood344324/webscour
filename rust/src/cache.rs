@@ -332,10 +332,11 @@ pub fn put_with(dir: &Path, key: &Key<'_>, entry: &Entry, now: u64, ttl: Option<
         let _ = fs::remove_file(&tmp);
         return;
     }
-    // Opportunistic collection, once every few dozen writes: a bounded look at the directory, so
-    // that files nobody asks for again do not accumulate forever. Never on the read path, and
-    // never a walk of the whole directory when the cache is large.
-    if SWEEP_SEQ.fetch_add(1, Ordering::Relaxed) & (SWEEP_EVERY - 1) == 0 {
+    // Opportunistic collection, on ~1/64 of writes: mix PID, timestamp and sequence so short-lived
+    // CLI processes do not sweep on every single cache miss, while long-lived callers still sweep
+    // once every SWEEP_EVERY writes. Never on the read path, and never an unbounded walk.
+    let ticket = u64::from(std::process::id()) ^ now ^ SWEEP_SEQ.fetch_add(1, Ordering::Relaxed);
+    if ticket & (SWEEP_EVERY - 1) == 0 {
         let _ = sweep(dir, now, SWEEP_BUDGET);
     }
 }
