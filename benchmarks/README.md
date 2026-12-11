@@ -96,6 +96,50 @@ built from the ticket's first sentence to measure zero-agent one-shot retrieval 
 | `wsc 0.5.0 (read3)` | 100.0% | 6.67% | 6.67% | 3.33% | 3.33% | 0.0% | 0.0% | 15.09s |
 | **`wsc 0.6.0`** | **100.0%** | **0.0%** | **3.33%** | **3.33%** | **3.33%** | **0.33%** | **0.0%** | 5.11s |
 
+## `0.7.0` Measured Deltas (2026-12-11)
+
+The cold blind held-out tables above are the `0.6.0` release baseline and stay exactly as
+published. The numbers below are the `0.7.0` deltas, measured inside one change window; none of
+them is a held-out result. The full 300-query cold held-out sweep for `0.7.0` is not claimed here
+and will be appended, with its own summary JSON, after the residential IP cooldown.
+
+### 1. Internal labelled short-query suites (cold `--no-cache`)
+
+| Suite | n | Metric | `0.6.0` | `0.7.0` | Delta |
+|---|---:|---|---:|---:|---:|
+| v1, 3-5 word tech/docs | 40 | `Hit@3` | 80.0% | **82.5%** | `+2.5pp` |
+| v2, TR/comparison/research/debugging | 30 | `Hit@3` | 76.7% | **80.0%** | `+3.3pp` |
+| v2, TR/comparison/research/debugging | 30 | `Rank@1` | 56.7% | **60.0%** | `+3.3pp` |
+| `rg --files-with-matches` | 1 | latency / rank | 40.02 s, MISS | **1.55 s, Rank 1** | |
+
+### 2. Same-window A/B: `0.6.0` vs `0.7.0` plain (`SimpleQA Verified` `dev`, n=30)
+
+Both arms ran in the same window on the same residential IP against the same frozen `dev` split,
+so the delta is the release, not the day.
+
+| Metric | `0.6.0` plain | `0.7.0` plain | Delta |
+|---|---:|---:|---:|
+| `URL@1` | 33.3% | **43.3%** | `+10.0pp` |
+| `URL Recall@10` | 39.2% | **41.7%** | `+2.5pp` |
+
+### 3. Zero-noise paired A/B: `0.7.0` plain vs `0.7.0 --verify`
+
+Both arms read the identical cached search rows for `SimpleQA Verified` `dev` (n=30), so the only
+variable is the verify stage: same queries, same rows, same order before it runs.
+
+| Metric | `0.7.0` plain | `0.7.0 --verify` | Delta |
+|---|---:|---:|---:|
+| `AR@1` | 26.7% | **36.7%** | `+10.0pp` |
+| `AR@5` | 50.0% | **60.0%** | `+10.0pp` |
+| `AR@10` | 63.3% | **66.7%** | `+3.3pp` |
+| `URL@1` | 63.3% | **66.7%** | `+3.3pp` |
+| Median latency overhead | | **550 ms** | |
+| Cost / 1k | **$0.00** | **$0.00** | |
+
+The verify stage fetches at most 3 pages by default (1..=5 with `--verify-top N`), one per host,
+with a 4 s budget and a 512 KB read cap each, behind a loopback/private-IP guard and
+`max_redirects(0)`, so the overhead is bounded by the pages, not by the answer size.
+
 ## What Moved from `0.5.0` to `0.6.0` (Zero Held-Out Inspection)
 
 The `0.5.0` baseline exposed general IR weaknesses on long natural-language questions (`SimpleQA`,
@@ -119,6 +163,34 @@ On the blind held-out splits (never opened during development), `wsc 0.6.0` jump
 `URL@1` (`8x`) and `24% -> 66%` `URL@5` (`+7.0pp` over `raw-searxng`) on FRAMES, while keeping
 `0.0%` bare-root and `0.0%` foreign-script noise.
 
+## What Moved from `0.6.0` to `0.7.0`
+
+`0.6.0` treated a flag-shaped query as a bag of words and every cached answer as 20-minute truth.
+`0.7.0` adds five general mechanisms, none of them suite-specific:
+1. **`--verify` passages.** The top pages are fetched in parallel by pure Rust (`ureq` +
+   `scraper`) and a row gains a `passage` field of up to two non-overlapping 280-character MMR
+   passages (620-character cap in JSON, `> ` line in text) only when the page answers better than
+   the search snippet. Title-aware predicate weighting, chrome stripping and positive-evidence
+   rank-1 protection keep the pass additive: `AR@1` `+10.0pp`, `AR@5` `+10.0pp`, `URL@1` `+3.3pp`
+   on the paired `dev` A/B, for a median `550 ms` and `$0.00 / 1k`.
+2. **CLI-shaped routing.** `TokenClass` and `cli_shape` keep short command tokens (`rg`, `df`,
+   `du`, `ssh`) on flag-shaped queries, a parallel `man` lane is fused by RRF and suppresses the
+   slow scraper fallbacks when it hits, the `eval = relaxed` filtering bug is gone, and `--` ends
+   flag parsing. This is what turns `rg --files-with-matches` from a `40.02 s` miss into a
+   `1.55 s` rank 1.
+3. **Category-lifetime cache.** News lives 5 minutes, the open web 20 minutes, stable docs and
+   papers 1 day, manuals and RFCs 7 days; `--cache-ttl` and `WSC_CACHE_TTL` override it inside
+   30 s..30 d. `KEY_EPOCH = "2"` retires rows from the old shape, a backwards clock no longer
+   expires the wrong side of an entry's lifetime, and a bounded 512-entry sweep runs on roughly
+   1 in 64 writes with a 30 s mtime guard.
+4. **Wikidata and the factual Wikipedia intent.** `wikidata` is the 20th keyless API source
+   (Wikimedia `wbsearchentities`, question scaffolding removed, HTTPS item URLs), and a narrow
+   `wikipedia` extract is asked in parallel only for non-CLI natural questions with factual
+   markers. Wikimedia and archive calls send the honest `webscour/0.7` user agent to avoid 429s.
+5. **Natural-question IR.** `answer_shape_bonus` (`0..=3`: temporal, monetary, count, Unicode
+   proper-noun title), a crossword/wordplay URL echo penalty, and a deterministic two-angle RRF
+   for questions of 26 words or more or with two clauses (abbreviation and colon safe).
+
 ## Reproducing Locally
 
 ```bash
@@ -128,12 +200,20 @@ python3 benchmarks/run_public_bench.py \
   --split benchmarks/splits/simpleqa-verified-heldout.jsonl \
   --backend wsc --pace 1.1 --out /tmp/simpleqa-wsc.json
 
+# The verify stage: same runner, same --no-cache rule, passage into --json `content`
+python3 benchmarks/run_public_bench.py \
+  --split benchmarks/splits/simpleqa-verified-dev.jsonl \
+  --backend wsc-verify --pace 1.1 --out /tmp/simpleqa-wsc-verify.json
+
 # Regenerate the SVG + 2x PNG charts
 python3 benchmarks/render_charts.py \
   --v05 benchmarks/results/v0.5.0-summary.json \
   --v06 benchmarks/results/v0.6.0-summary.json \
   --out-dir benchmarks/charts --theme both
 ```
+
+`--backend wsc-verify` passes `--verify` (3 pages by default) and reads each row's `passage` into
+the record's `content` field; `--backend wsc-read3` keeps the separate `web search --read 3` path.
 
 ## External Framework Integration (`youdotcom-oss/web-search-api-evals`)
 
