@@ -980,17 +980,6 @@ fn query_scripts(query: &str) -> Vec<Script> {
     out
 }
 
-/// Non-Latin letters in `text` that the query does not speak.
-fn foreign_letters(text: &str, allowed: &[Script]) -> usize {
-    text.chars()
-        .filter(|c| c.is_alphabetic())
-        .filter(|c| {
-            let s = script_of(*c);
-            s != Script::Latin && !allowed.contains(&s)
-        })
-        .count()
-}
-
 /// Locale segments a documentation site puts in front of the path. Latin up front and the
 /// rest after it, only because the list reads better in that order.
 const CLONE_LOCALES: [&str; 14] = [
@@ -1031,16 +1020,37 @@ fn leading_locale(url: &str) -> Option<String> {
 /// The bar is the one measured in the live tests: four foreign letters in the title are enough,
 /// and so is more than fifteen percent of the title plus snippet.
 pub fn script_mismatch(query: &str, row: &crate::row::Row) -> bool {
-    let allowed = query_scripts(query);
+    script_mismatch_with(&query_scripts(query), row)
+}
+
+/// [`script_mismatch`] against the scripts the caller already read for the query.
+///
+/// The title and the snippet are read in one pass instead of three: the title's own foreign
+/// letters, and the blob's letters and foreign letters. The blob used to be built with a
+/// `format!`; the space it put between the two halves is not a letter, so counting the halves
+/// separately gives the same two numbers without the allocation.
+fn script_mismatch_with(allowed: &[Script], row: &crate::row::Row) -> bool {
     if allowed.is_empty() {
         return false;
     }
-    if foreign_letters(&row.title, &allowed) >= 4 {
+    let mut title_foreign = 0usize;
+    let mut total = 0usize;
+    let mut foreign = 0usize;
+    for (half, is_title) in [(&row.title, true), (&row.snippet, false)] {
+        for ch in half.chars().filter(|c| c.is_alphabetic()) {
+            total += 1;
+            let script = script_of(ch);
+            if script != Script::Latin && !allowed.contains(&script) {
+                foreign += 1;
+                if is_title {
+                    title_foreign += 1;
+                }
+            }
+        }
+    }
+    if title_foreign >= 4 {
         return true;
     }
-    let blob = format!("{} {}", row.title, row.snippet);
-    let total = blob.chars().filter(|c| c.is_alphabetic()).count();
-    let foreign = foreign_letters(&blob, &allowed);
     if total > 0 && foreign * 100 > total * 15 {
         return true;
     }
@@ -1053,8 +1063,9 @@ pub fn script_mismatch(query: &str, row: &crate::row::Row) -> bool {
 
 /// The rows that count as an answer on their own: a deep page whose script matches the query.
 pub fn clean_rows(query: &str, rows: &[crate::row::Row]) -> usize {
+    let allowed = query_scripts(query);
     rows.iter()
-        .filter(|r| !is_bare_root(&r.url) && !script_mismatch(query, r))
+        .filter(|r| !is_bare_root(&r.url) && !script_mismatch_with(&allowed, r))
         .count()
 }
 
@@ -1453,8 +1464,13 @@ pub fn collapse_clones(query: &str, rows: Vec<crate::row::Row>) -> Vec<crate::ro
 /// question that evidence is what pushes a row down. Zero evidence stays zero either way, and a
 /// query with no marker is scored exactly as before: the damp cannot touch it.
 pub fn rank_score(query: &str, url: &str) -> i32 {
-    let score = evidence_score(query, url);
-    if comparison_intent(query) {
+    rank_score_of(&QueryView::of(query), url)
+}
+
+/// [`rank_score`] against a query view the caller already built.
+fn rank_score_of(view: &QueryView<'_>, url: &str) -> i32 {
+    let score = evidence_score_of(view, url);
+    if view.comparison {
         -score
     } else {
         score
@@ -1468,7 +1484,7 @@ pub fn rank_score(query: &str, url: &str) -> i32 {
 /// The host is read as written (leading `www.` and port aside), not only the label before the
 /// public suffix: the project that owns the docs is very often the leftmost label, as in
 /// `pandas.pydata.org` or `fastapi.tiangolo.com`.
-fn evidence_score(query: &str, url: &str) -> i32 {
+fn evidence_score_of(view: &QueryView<'_>, url: &str) -> i32 {
     let host = host_of(url);
     let host = host.strip_prefix("www.").unwrap_or(&host);
     let path = path_of(url);
@@ -1479,8 +1495,7 @@ fn evidence_score(query: &str, url: &str) -> i32 {
     if PATH_DOC_MARKS.iter().any(|m| path.contains(m)) {
         score += 1;
     }
-    let words = content_words(query);
-    if host_names_subject(host, &words) {
+    if host_names_subject(host, &view.host_words) {
         score += 2;
     }
     score
@@ -1805,7 +1820,12 @@ fn term_matches(blob: &str, word: &str) -> bool {
 /// like a full answer. A row keeps its own coverage contract though: the bands are the same
 /// strong and total, and `distinct` is what the question asked for.
 pub fn coverage(query: &str, row: &crate::row::Row) -> Coverage {
-    let words = content_terms(query);
+    coverage_of(&QueryView::of(query), row)
+}
+
+/// [`coverage`] against a query view the caller already built.
+fn coverage_of(view: &QueryView<'_>, row: &crate::row::Row) -> Coverage {
+    let words = &view.content;
     if words.is_empty() {
         return Coverage::default();
     }
@@ -1814,7 +1834,7 @@ pub fn coverage(query: &str, row: &crate::row::Row) -> Coverage {
     let snippet = fold_latin_diacritics(&row.snippet);
     let mut strong = 0;
     let mut total = 0;
-    for word in &words {
+    for word in words {
         let in_strong = term_matches(&title, word) || term_matches(&url, word);
         if in_strong {
             strong += 1;
@@ -1853,8 +1873,14 @@ fn host_exact_subject(url: &str, words: &[String]) -> bool {
 /// The exact-phrase bonus: capped at +2 so keyword-stuffed titles act as a tiebreak rather than
 /// overriding canonical documentation evidence. Pairs are drawn from content terms, so grammar
 /// words cannot earn a phrase bonus on their own.
+/// The spelled-out reader for one row, kept for the tests that assert the bonus word for word.
+#[cfg(test)]
 fn phrase_bonus(query: &str, row: &crate::row::Row) -> i32 {
-    let words = content_terms(query);
+    phrase_bonus_of(&QueryView::of(query), row)
+}
+
+fn phrase_bonus_of(view: &QueryView<'_>, row: &crate::row::Row) -> i32 {
+    let words = &view.content;
     if words.len() < 2 {
         return 0;
     }
@@ -1866,7 +1892,7 @@ fn phrase_bonus(query: &str, row: &crate::row::Row) -> i32 {
     {
         bonus += 1;
     }
-    let phrase = fold_latin_diacritics(query.trim());
+    let phrase = fold_latin_diacritics(view.query.trim());
     if phrase.chars().count() >= 3
         && (title.contains(&phrase) || fold_latin_diacritics(&row.snippet).contains(&phrase))
     {
@@ -1878,8 +1904,14 @@ fn phrase_bonus(query: &str, row: &crate::row::Row) -> i32 {
 /// The bare-root penalty, on multi-term queries only: a front page whose title reads like a
 /// deep page (a separator, a long headline) is worse still, because the crawler had a page in
 /// hand and printed the site instead.
+/// The spelled-out reader for one row, kept for the tests that assert the penalty.
+#[cfg(test)]
 fn bare_root_penalty(query: &str, row: &crate::row::Row) -> i32 {
-    if query_terms(query).len() < 2 || !is_bare_root(&row.url) {
+    bare_root_penalty_of(&QueryView::of(query), row)
+}
+
+fn bare_root_penalty_of(view: &QueryView<'_>, row: &crate::row::Row) -> i32 {
+    if view.terms.len() < 2 || !is_bare_root(&row.url) {
         return 0;
     }
     let mut penalty = 10;
@@ -1893,8 +1925,8 @@ fn bare_root_penalty(query: &str, row: &crate::row::Row) -> i32 {
     -penalty
 }
 
-fn script_penalty(query: &str, row: &crate::row::Row) -> i32 {
-    if script_mismatch(query, row) {
+fn script_penalty(view: &QueryView<'_>, row: &crate::row::Row) -> i32 {
+    if script_mismatch_with(&view.scripts, row) {
         -14
     } else {
         0
@@ -1979,8 +2011,8 @@ fn foreign_mirror(url: &str) -> bool {
 /// Two points for a foreign mirror on a plain English query: a nudge, never a drop and never a
 /// ban. A reader who asked in English gets the English page first, and the mirror is still in
 /// the draw behind it.
-fn mirror_penalty(query: &str, row: &crate::row::Row) -> i32 {
-    if plain_english(query) && foreign_mirror(&row.url) {
+fn mirror_penalty(view: &QueryView<'_>, row: &crate::row::Row) -> i32 {
+    if view.plain_english && foreign_mirror(&row.url) {
         -2
     } else {
         0
@@ -1999,13 +2031,13 @@ fn mirror_penalty(query: &str, row: &crate::row::Row) -> i32 {
 /// between engines is the evidence and a title hit is not required: any content term anywhere in
 /// the row opens the gate. A short query is still read as a bag of keywords, where a snippet hit
 /// alone has never been evidence of subject.
-fn consensus_bonus(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
-    let gate = if is_natural_question(query) {
+fn consensus_bonus(view: &QueryView<'_>, row: &crate::row::Row, cov: &Coverage) -> i32 {
+    let gate = if view.natural {
         cov.total == 0
     } else {
         cov.strong == 0
     };
-    if is_bare_root(&row.url) || script_mismatch(query, row) || gate {
+    if is_bare_root(&row.url) || script_mismatch_with(&view.scripts, row) || gate {
         return 0;
     }
     let mut distinct: Vec<&str> = Vec::new();
@@ -2041,55 +2073,56 @@ fn consensus_bonus(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
 /// one that carries two, and the host and path heuristics are off except for the one case they
 /// were written for: a documentation host that also carries a query term. See [`row_score_of`].
 pub fn row_score(query: &str, row: &crate::row::Row) -> i32 {
-    let cov = coverage(query, row);
-    row_score_of(query, row, &cov)
+    let view = QueryView::of(query);
+    let cov = coverage_of(&view, row);
+    row_score_of(&view, row, &cov)
 }
 
 /// [`row_score`] against a coverage the caller already computed, so [`rank_inner`] and the tests
 /// read the same numbers without measuring the row twice.
-fn row_score_of(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
-    let (coverage_pts, doc_pts, exact_bonus, phrase_pts) = match question_band(query) {
+fn row_score_of(view: &QueryView<'_>, row: &crate::row::Row, cov: &Coverage) -> i32 {
+    let (coverage_pts, doc_pts, exact_bonus, phrase_pts) = match view.band {
         QuestionBand::Long => {
             let strong_pts = (cov.strong as i32).min(LONG_STRONG_CAP) * 2;
             let weak_pts = ((cov.total - cov.strong) as i32).min(LONG_WEAK_CAP);
-            (strong_pts + weak_pts, long_doc_pts(query, row, cov), 0, 0)
+            (strong_pts + weak_pts, long_doc_pts(view, row, cov), 0, 0)
         }
         QuestionBand::Medium => {
             let strong_pts = (cov.strong as i32).min(MEDIUM_STRONG_CAP) * 2;
             let weak_pts = ((cov.total - cov.strong) as i32).min(MEDIUM_WEAK_CAP);
             let coverage_pts = strong_pts + weak_pts;
-            (coverage_pts, long_doc_pts(query, row, cov), 0, phrase_bonus(query, row))
+            (coverage_pts, long_doc_pts(view, row, cov), 0, phrase_bonus_of(view, row))
         }
         QuestionBand::Short => {
             let weak_pts = ((cov.total - cov.strong) as i32).min(WEAK_BAND_CAP);
             let coverage_pts = (cov.strong as i32) * 2 + weak_pts;
-            let raw_doc = rank_score(query, &row.url);
+            let raw_doc = rank_score_of(view, &row.url);
             let gated = cov.distinct >= 2 && cov.total <= 1 && raw_doc > 0;
             let doc_pts = if gated { raw_doc.min(2) } else { raw_doc * 2 };
             let exact_bonus = if !gated
-                && !comparison_intent(query)
-                && host_exact_subject(&row.url, &content_terms(query))
+                && !view.comparison
+                && host_exact_subject(&row.url, &view.content)
             {
                 3
             } else {
                 0
             };
-            (coverage_pts, doc_pts, exact_bonus, phrase_bonus(query, row))
+            (coverage_pts, doc_pts, exact_bonus, phrase_bonus_of(view, row))
         }
     };
     coverage_pts
         + doc_pts
         + exact_bonus
         + phrase_pts
-        + consensus_bonus(query, row, cov)
+        + consensus_bonus(view, row, cov)
         // The answer shape is a natural question's signal and reads nothing on a keyword query:
         // [`answer_shape_bonus`] returns zero before it looks at the row unless
         // [`is_natural_question`] holds, so the keyword band is the same score it always was.
-        + answer_shape_bonus(query, row)
-        + serp_echo_penalty(query, row)
-        + mirror_penalty(query, row)
-        + bare_root_penalty(query, row)
-        + script_penalty(query, row)
+        + answer_shape_bonus_of(view, row)
+        + serp_echo_penalty_of(view, row)
+        + mirror_penalty(view, row)
+        + bare_root_penalty_of(view, row)
+        + script_penalty(view, row)
 }
 
 /// The documentation evidence a natural question in the medium or the long band is allowed to
@@ -2102,8 +2135,8 @@ fn row_score_of(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
 /// or an unrelated tree whose path happens to hold `/api/` or `/guide/`. That is the birthday
 /// problem, not evidence. On a keyword query the same words are the subject, and the heuristics
 /// are what separates the reference page from the blog post.
-fn long_doc_pts(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
-    if cov.strong == 0 || comparison_intent(query) {
+fn long_doc_pts(view: &QueryView<'_>, row: &crate::row::Row, cov: &Coverage) -> i32 {
+    if cov.strong == 0 || view.comparison {
         return 0;
     }
     let host = host_of(&row.url);
@@ -2123,7 +2156,13 @@ fn long_doc_pts(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
 /// the query back word for word and answer nothing, so they pay the same price. That rule fires
 /// only when the query did not ask for a crossword or a puzzle, because then the clue page is the
 /// answer and not the echo.
+/// The spelled-out reader for one row, kept for the tests that assert the penalty.
+#[cfg(test)]
 fn serp_echo_penalty(query: &str, row: &crate::row::Row) -> i32 {
+    serp_echo_penalty_of(&QueryView::of(query), row)
+}
+
+fn serp_echo_penalty_of(view: &QueryView<'_>, row: &crate::row::Row) -> i32 {
     const MARKS: [&str; 4] = [
         "search results for ",
         "search results:",
@@ -2135,7 +2174,7 @@ fn serp_echo_penalty(query: &str, row: &crate::row::Row) -> i32 {
     if MARKS.iter().any(|m| title.starts_with(m)) {
         return -4;
     }
-    let asked = query.to_ascii_lowercase();
+    let asked = &view.ascii_lower;
     let wanted = asked.contains("crossword") || asked.contains("puzzle");
     if !wanted && WORDPLAY.iter().any(|m| title.contains(m)) {
         return -4;
@@ -2194,14 +2233,22 @@ const MAGNITUDE_WORDS: [&str; 4] = [" million", " billion", " trillion", " perce
 /// the rest of the scorer refuses are refused here too: a bare root, a page in a script the
 /// question cannot read, and a row carrying no term of the question at all.
 pub fn answer_shape_bonus(query: &str, row: &crate::row::Row) -> i32 {
-    if !is_natural_question(query) {
+    answer_shape_bonus_of(&QueryView::of(query), row)
+}
+
+/// [`answer_shape_bonus`] against a query view the caller already built.
+fn answer_shape_bonus_of(view: &QueryView<'_>, row: &crate::row::Row) -> i32 {
+    if !view.natural {
         return 0;
     }
-    if is_bare_root(&row.url) || script_mismatch(query, row) || coverage(query, row).total == 0 {
+    if is_bare_root(&row.url)
+        || script_mismatch_with(&view.scripts, row)
+        || coverage_of(view, row).total == 0
+    {
         return 0;
     }
-    let mut bonus = title_entity_alignment(query, &row.title);
-    if snippet_answer_shape(query, row) {
+    let mut bonus = title_entity_alignment(view, &row.title);
+    if snippet_answer_shape(view, row) {
         bonus += 1;
     }
     bonus.min(3)
@@ -2211,8 +2258,8 @@ pub fn answer_shape_bonus(query: &str, row: &crate::row::Row) -> i32 {
 ///
 /// The three classes are read from the question and the shape from the snippet, one point in
 /// total: a snippet that answers two ways at once is a longer snippet, not a better answer.
-fn snippet_answer_shape(query: &str, row: &crate::row::Row) -> bool {
-    let asked = format!("{} ", query.to_lowercase());
+fn snippet_answer_shape(view: &QueryView<'_>, row: &crate::row::Row) -> bool {
+    let asked = &view.asked;
     let snippet = fold_latin_diacritics(&row.snippet);
     if TEMPORAL_MARKS.iter().any(|mark| asked.contains(mark)) && carries_a_date(&snippet) {
         return true;
@@ -2232,12 +2279,12 @@ fn snippet_answer_shape(query: &str, row: &crate::row::Row) -> bool {
 ///
 /// Folding both sides is what lets `Beyonce` find `Beyoncé` and `Dvorak` find `Dvořák`, the same
 /// way a title is matched elsewhere in this module.
-fn title_entity_alignment(query: &str, title: &str) -> i32 {
-    let entities = query_entities(query);
+fn title_entity_alignment(view: &QueryView<'_>, title: &str) -> i32 {
     let folded = fold_latin_diacritics(title);
-    let hits = entities
+    let hits = view
+        .folded_entities
         .iter()
-        .filter(|entity| folded.contains(fold_latin_diacritics(entity).as_str()))
+        .filter(|entity| folded.contains(entity.as_str()))
         .count();
     hits.min(2) as i32
 }
@@ -2388,6 +2435,59 @@ enum QuestionBand {
     Long,
 }
 
+/// The query's own material, derived once for a whole ranking pass.
+///
+/// Every row of a draw is scored against the same question, and deriving the question again per
+/// row (its terms, its content terms, the band the host evidence reads, its entities, its
+/// scripts, its shape) was the largest single cost of ranking. A view is a snapshot of one query
+/// string, read once by [`rank_inner`] and passed down; the public per-row entry points build
+/// one for the row they score, exactly as they read the query before.
+struct QueryView<'a> {
+    query: &'a str,
+    natural: bool,
+    band: QuestionBand,
+    /// [`query_terms`], in the query's order.
+    terms: Vec<String>,
+    /// [`content_terms`]: the terms without the grammar words.
+    content: Vec<String>,
+    /// [`content_words`]: the four-character band the host evidence reads.
+    host_words: Vec<String>,
+    /// [`query_entities`] and their folded spellings, for title alignment.
+    folded_entities: Vec<String>,
+    /// The scripts the query is written in, for [`script_mismatch_with`].
+    scripts: Vec<Script>,
+    /// [`comparison_intent`].
+    comparison: bool,
+    /// [`plain_english`].
+    plain_english: bool,
+    /// `format!("{} ", query.to_lowercase())`, which the snippet shape reader scans.
+    asked: String,
+    /// `query.to_ascii_lowercase()`, which the search-results-page penalty reads.
+    ascii_lower: String,
+}
+
+impl<'a> QueryView<'a> {
+    fn of(query: &'a str) -> QueryView<'a> {
+        QueryView {
+            query,
+            natural: is_natural_question(query),
+            band: question_band(query),
+            terms: query_terms(query),
+            content: content_terms(query),
+            host_words: content_words(query),
+            folded_entities: query_entities(query)
+                .iter()
+                .map(|entity| fold_latin_diacritics(entity))
+                .collect(),
+            scripts: query_scripts(query),
+            comparison: comparison_intent(query),
+            plain_english: plain_english(query),
+            asked: format!("{} ", query.to_lowercase()),
+            ascii_lower: query.to_ascii_lowercase(),
+        }
+    }
+}
+
 /// Which band a query is scored in.
 ///
 /// Both halves matter. The query has to read as a question ([`is_natural_question`]), because the
@@ -2425,8 +2525,20 @@ fn is_long_question(query: &str) -> bool {
 /// ten for a long one. It never fires on a short technical query (where documentation evidence
 /// and lexical coverage are stronger); it never rewards a bare root, a row in a script the query
 /// cannot read, or a row that carries no content term at all.
+/// The spelled-out reader for one row, kept for the tests that assert the prior.
+#[cfg(test)]
 fn upstream_prior(
     query: &str,
+    row: &crate::row::Row,
+    pos: usize,
+    cov: &Coverage,
+    allow: bool,
+) -> i32 {
+    upstream_prior_of(&QueryView::of(query), row, pos, cov, allow)
+}
+
+fn upstream_prior_of(
+    view: &QueryView<'_>,
     row: &crate::row::Row,
     pos: usize,
     cov: &Coverage,
@@ -2435,11 +2547,11 @@ fn upstream_prior(
     if !allow
         || cov.total == 0
         || is_bare_root(&row.url)
-        || script_mismatch(query, row)
+        || script_mismatch_with(&view.scripts, row)
     {
         return 0;
     }
-    match question_band(query) {
+    match view.band {
         QuestionBand::Long => LONG_UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0),
         QuestionBand::Medium => MEDIUM_UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0),
         QuestionBand::Short => UPSTREAM_PRIOR.get(pos).copied().unwrap_or(0),
@@ -2486,24 +2598,25 @@ fn rank_inner<F>(
 where
     F: Fn(&crate::row::Row) -> i32,
 {
-    let multi_term = query_terms(query).len() >= 2;
-    let band = question_band(query);
+    let view = QueryView::of(query);
+    let multi_term = view.terms.len() >= 2;
+    let band = view.band;
     let per_host_limit = if band == QuestionBand::Long {
         NATURAL_DIVERSITY_PER_HOST
     } else {
         DIVERSITY_PER_HOST
     };
     let has_deep = rows.iter().any(|r| !is_bare_root(&r.url));
-    let has_clean = rows.iter().any(|r| !script_mismatch(query, r));
-    let has_doc_evidence = rows.iter().any(|r| rank_score(query, &r.url) > 0);
+    let has_clean = rows.iter().any(|r| !script_mismatch_with(&view.scripts, r));
+    let has_doc_evidence = rows.iter().any(|r| rank_score_of(&view, &r.url) > 0);
     let allow_prior = upstream
-        && (band != QuestionBand::Short || (is_natural_question(query) && !has_doc_evidence));
+        && (band != QuestionBand::Short || (view.natural && !has_doc_evidence));
     let mut scored: Vec<(i32, crate::row::Row)> = Vec::with_capacity(rows.len());
     for (pos, row) in rows.into_iter().enumerate() {
-        let cov = coverage(query, &row);
-        let mut score = row_score_of(query, &row, &cov) + extra(&row);
+        let cov = coverage_of(&view, &row);
+        let mut score = row_score_of(&view, &row, &cov) + extra(&row);
         if allow_prior {
-            score += upstream_prior(query, &row, pos, &cov, true);
+            score += upstream_prior_of(&view, &row, pos, &cov, true);
         }
         scored.push((score, row));
     }
@@ -2513,16 +2626,17 @@ where
     let mut demoted: Vec<crate::row::Row> = Vec::new();
     let mut per_host: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (_, row) in scored {
+        // Read once: the bare-root test, the platform test and the per-host map all want it.
+        let host = host_of(&row.url);
         let bare = multi_term
             && has_deep
             && is_bare_root(&row.url)
-            && is_platform_host(&host_of(&row.url));
-        let foreign = has_clean && script_mismatch(query, &row);
+            && is_platform_host(&host);
+        let foreign = has_clean && script_mismatch_with(&view.scripts, &row);
         if bare || foreign {
             demoted.push(row);
             continue;
         }
-        let host = host_of(&row.url);
         let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
         let seen = per_host.entry(host).or_insert(0);
         if *seen < per_host_limit {
