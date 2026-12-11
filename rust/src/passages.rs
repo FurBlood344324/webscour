@@ -466,16 +466,21 @@ pub fn rerank_with_passages(
             .unwrap_or(0)
     };
     // The movable slots are exactly the inspected rows' positions, so a row whose page was read
-    // trades places only with another row whose page was read. An earlier rank keeps a modest
-    // position prior (+4 per slot) so a verified #1 page is only displaced by a clearly stronger
-    // answer page, never by a 1-2 point length difference.
+    // trades places only with another row whose page was read. An earlier rank keeps a strong
+    // position prior (+10 per slot) so a verified #1 page is only displaced when #1 carried no
+    // real page evidence while a lower page clearly answered.
     let mut slots: Vec<usize> = gains.iter().map(|(idx, _)| *idx).collect();
     slots.sort_unstable();
     let slot_count = slots.len();
     let mut by_gain: Vec<(usize, usize)> = slots.iter().copied().enumerate().collect();
     by_gain.sort_by_key(|&(pos, idx)| {
-        let prior = ((slot_count - 1 - pos) as i32) * 4;
-        std::cmp::Reverse(gain_of(idx) + prior)
+        let g = gain_of(idx);
+        let prior = if g > 0 {
+            ((slot_count - 1 - pos) as i32) * 10
+        } else {
+            0
+        };
+        std::cmp::Reverse(g + prior)
     });
     let mut cells: Vec<Option<Row>> = rows.into_iter().map(Some).collect();
     let mut picked: Vec<Row> = Vec::with_capacity(by_gain.len());
