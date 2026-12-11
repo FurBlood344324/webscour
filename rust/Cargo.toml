@@ -32,3 +32,12 @@ scraper = "0.29"
 # Atom (arXiv) and RSS (Google News, BBC, rss:) are XML. A DOM reader keeps the two
 # feed shapes in one function instead of a hand-written parser per shape.
 roxmltree = "0.21"
+
+# A single small binary is the product, so release builds trade compile time for size: whole
+# program LTO in one codegen unit, no symbol table. `panic` stays at "unwind" on purpose: the
+# parallel lanes turn a panicked thread into an empty answer at `join()`, and "abort" would
+# turn it into a dead process.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
