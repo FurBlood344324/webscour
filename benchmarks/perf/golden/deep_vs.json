@@ -1,0 +1,145 @@
+[
+ {
+  "title": "SQLite vs DuckDB: which analytical engine fits?",
+  "url": "https://example-data.dev/sqlite-vs-duckdb",
+  "snippet": "SQLite is a row store built for transactional writes and a single writer. DuckDB is a columnar engine built for analytical scans over Parquet and CSV. The benchmark that matters is the shape of your…",
+  "engines": [
+   "google",
+   "brave",
+   "duckduckgo"
+  ]
+ },
+ {
+  "title": "Why we moved analytics from SQLite to DuckDB",
+  "url": "https://engineering.example.io/from-sqlite-to-duckdb",
+  "snippet": "The dashboards read the same Parquet files the pipeline wrote. DuckDB removed the import step and the nightly job went from forty minutes to three.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "DuckDB vs SQLite for a local analytics app",
+  "url": "https://news.ycombinator.com/item?id=37710",
+  "snippet": "If the app is an editor with a database behind it, SQLite. If the app is a dashboard over files, DuckDB. Both are embedded and both are excellent at their job.",
+  "engines": [
+   "hn"
+  ]
+ },
+ {
+  "title": "SQLite vs DuckDB: a fair comparison",
+  "url": "https://example.dev/posts/sqlite-vs-duckdb-fair",
+  "snippet": "The unfair comparison imports CSV into SQLite for twenty minutes and then times a query. The fair one times the whole job, import included, or reads Parquet in both.",
+  "engines": [
+   "devto",
+   "brave"
+  ]
+ },
+ {
+  "title": "SQLite in analytics: the limits",
+  "url": "https://example.net/sqlite-analytics-limits",
+  "snippet": "A row store pays for every column it does not read. A ten-column table scanned for two columns reads eight it will never use, and that is the whole story of the benchmark.",
+  "engines": [
+   "duckduckgo",
+   "bing"
+  ]
+ },
+ {
+  "title": "SQLite vs DuckDB analytics benchmark",
+  "url": "https://example-bench.example.dev/sqlite-vs-duckdb-analytics",
+  "snippet": "We ran the same nine analytical queries over the same 12 GB Parquet file. DuckDB finished each in under four seconds; SQLite needed an import first and then ran out of patience.",
+  "engines": [
+   "brave",
+   "google",
+   "bing"
+  ]
+ },
+ {
+  "title": "DuckDB vs SQLite benchmark: group by",
+  "url": "https://example-bench.example.dev/duckdb-sqlite-groupby",
+  "snippet": "Grouping a hundred million rows: DuckDB uses a radix-partitioned hash aggregate, SQLite builds a B-tree. The gap is an order of magnitude on the same machine.",
+  "engines": [
+   "brave"
+  ]
+ },
+ {
+  "title": "DuckDB: an embedded analytical database",
+  "url": "https://arxiv.org/abs/2204.07118",
+  "snippet": "DuckDB is an embeddable columnar database that executes analytical SQL over local files, with vectorized operators and a push-based execution model.",
+  "engines": [
+   "arxiv"
+  ]
+ },
+ {
+  "title": "DuckDB analytics on a laptop",
+  "url": "https://example.dev/posts/duckdb-on-a-laptop",
+  "snippet": "Ten GB of Parquet, a 16 GB laptop, and interactive latency for aggregations that used to need a cluster.",
+  "engines": [
+   "devto"
+  ]
+ },
+ {
+  "title": "Choosing an embedded database for analytics",
+  "url": "https://example-data.dev/choosing-embedded-analytics",
+  "snippet": "Read-mostly over files: DuckDB. Read-write with transactions: SQLite.",
+  "engines": [
+   "duckduckgo"
+  ]
+ },
+ {
+  "title": "Analytical queries in SQLite with extensions",
+  "url": "https://example.io/sqlite-analytical-extensions",
+  "snippet": "Extensions add functions, not a columnar storage engine. The scan still reads rows.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "SQLite vs DuckDB for a data science notebook",
+  "url": "https://stackoverflow.com/questions/example/sqlite-vs-duckdb-notebook",
+  "snippet": "DuckDB over the raw files skips the load step; SQLite wants an import first.",
+  "engines": [
+   "stackoverflow"
+  ]
+ },
+ {
+  "title": "Benchmarking SQLite: the honest numbers",
+  "url": "https://example.io/benchmarking-sqlite-honest",
+  "snippet": "Measure the workload you have, with the indexes you would actually create.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "SQLite is not a toy database",
+  "url": "https://www.sqlite.org/whentouse.html",
+  "snippet": "The tradeoff SQLite makes is deliberate: one file, one writer, no server.",
+  "engines": [
+   "bing",
+   "google"
+  ]
+ },
+ {
+  "title": "SQLite query planner and indexes",
+  "url": "https://www.sqlite.org/optoverview.html",
+  "snippet": "The planner trades plan quality for a schema-only model.",
+  "engines": [
+   "bing"
+  ]
+ },
+ {
+  "title": "DuckDB concurrency and the single writer",
+  "url": "https://duckdb.org/docs/stable/connect/concurrency",
+  "snippet": "One process writes; many can read. That is the same shape as SQLite in WAL mode, with a different cost profile.",
+  "engines": [
+   "duckdb"
+  ]
+ },
+ {
+  "title": "DuckDB extensions: httpfs and postgres",
+  "url": "https://duckdb.org/docs/stable/extensions/overview",
+  "snippet": "Reading over HTTP and attaching Postgres changes the operational tradeoff.",
+  "engines": [
+   "duckdb"
+  ]
+ }
+]
