@@ -14,8 +14,9 @@ use serde_json::{Map, Value};
 /// A snippet is cut at parse time, so every source yields rows of the same size.
 pub const SNIPPET: usize = 200;
 
-/// Maximum length of a verified passage extracted from a fetched page (`--verify`).
-pub const PASSAGE: usize = 360;
+/// Maximum length of verified passages extracted from a fetched page (`--verify`): fits up to
+/// two distinct 300-character passages (~150 tokens) without bloating agent context.
+pub const PASSAGE: usize = 620;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Row {
