@@ -270,11 +270,6 @@ pub fn is_natural_question(query: &str) -> bool {
 /// Where a query stops being a keyword phrase and starts being a question.
 const NATURAL_QUESTION_WORDS: usize = 7;
 
-/// The clause marks of a written question: the punctuation that separates one thing asked from
-/// the next, each taken with the space that follows it, so the `?` that closes a one-clause
-/// question and the decimal point in `3.5` are not clause breaks.
-const CLAUSE_MARKS: [&str; 5] = [". ", "? ", "; ", ": ", " * "];
-
 /// The phrases that pin a question to a period or a premise instead of asking for one. They
 /// narrow what counts as an answer and add nothing an index can be asked for, which is why the
 /// decomposition strips them instead of sending them.
@@ -317,29 +312,82 @@ pub struct QuestionShape {
     pub has_arithmetic: bool,
 }
 
+/// Abbreviations that end with a period inside a single clause (`Dr. Smith`, `St. Louis`,
+/// `U.S. history`), so `. ` after one of them is not a sentence boundary.
+const DOT_ABBREVIATIONS: [&str; 13] = [
+    "dr", "mr", "mrs", "ms", "st", "mt", "ft", "jr", "sr", "vs", "prof", "inc", "ltd",
+];
+
+/// Whether the word right before a `. ` looks like an abbreviation or version token rather than
+/// the close of a sentence.
+fn is_dot_abbreviation(before: &str) -> bool {
+    let last = before.split_whitespace().last().unwrap_or("");
+    let cleaned = last.trim_matches(|c: char| !c.is_alphanumeric() && c != '.');
+    if cleaned.is_empty() {
+        return true;
+    }
+    let tail = cleaned.rsplit('.').next().unwrap_or(cleaned);
+    if tail.chars().count() == 1 && tail.chars().all(|c| c.is_alphabetic()) {
+        return true;
+    }
+    if cleaned.contains('.') && cleaned.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let low = tail.to_ascii_lowercase();
+    DOT_ABBREVIATIONS.contains(&low.as_str())
+}
+
 /// The non-empty clauses of a question, in the order they were written and trimmed.
 ///
-/// A clause is what the query would be if it asked one thing: the segments between the clause
-/// marks. `a. b` is two questions asked in one line and `a. ` is one, so the count is of non-empty
-/// segments and never of the marks. An empty query has no clauses; a query with no mark at all has
-/// one, which is the single thing it asks.
+/// A clause is what the query would be if it asked one thing: the segments between real sentence
+/// or clause breaks (`? `, `; `, ` * `, and `. ` outside abbreviations). `a. b` is two questions
+/// asked in one line, `St. Louis` and `error: cannot borrow` stay one, and an empty query has no
+/// clauses.
 pub fn question_clauses(query: &str) -> Vec<String> {
-    // A sentinel that no query carries, so the five marks can be replaced in one pass each and
-    // the splits cannot interact.
-    let mut marked = query.to_string();
-    for mark in CLAUSE_MARKS {
-        marked = marked.replace(mark, "\u{1}");
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
     }
-    let clauses: Vec<String> = marked
-        .split('\u{1}')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(str::to_string)
-        .collect();
-    if clauses.is_empty() && !query.trim().is_empty() {
-        return vec![query.trim().to_string()];
+    let mut clauses: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &trimmed[i..];
+        let cut = if rest.starts_with("? ") || rest.starts_with("; ") {
+            Some(2)
+        } else if rest.starts_with(" * ") {
+            Some(3)
+        } else if rest.starts_with(". ") {
+            if is_dot_abbreviation(&trimmed[start..i]) {
+                None
+            } else {
+                Some(2)
+            }
+        } else {
+            None
+        };
+        if let Some(step) = cut {
+            let part = trimmed[start..i].trim();
+            if !part.is_empty() {
+                clauses.push(part.to_string());
+            }
+            i += step;
+            start = i;
+        } else {
+            let ch = rest.chars().next().unwrap();
+            i += ch.len_utf8();
+        }
     }
-    clauses
+    let tail = trimmed[start..].trim();
+    if !tail.is_empty() {
+        clauses.push(tail.to_string());
+    }
+    if clauses.is_empty() {
+        vec![trimmed.to_string()]
+    } else {
+        clauses
+    }
 }
 
 /// The shape of a question: its words, its clauses and the two phrase classes that decide whether
@@ -1621,9 +1669,9 @@ pub fn query_entities(query: &str) -> Vec<String> {
         let word = clean_word(raw);
         match word.chars().next() {
             Some(first)
-                if first.is_ascii_uppercase()
+                if first.is_uppercase()
                     && word.chars().count() >= 3
-                    && word.chars().skip(1).any(|c| c.is_ascii_lowercase()) => {}
+                    && word.chars().skip(1).any(|c| c.is_lowercase()) => {}
             _ => continue,
         }
         let low = word.to_lowercase();
@@ -2194,22 +2242,32 @@ fn carries_a_date(text: &str) -> bool {
     year || month_then_a_number(text)
 }
 
-/// A month name with a day or a year inside the next few characters: `July 4` and `July 2024` are
-/// dates, and `in July` alone is not.
+/// A whole-word month name immediately followed by a day or a year: `July 4` and `July 2024` are
+/// dates, while `in July` alone or `it may be 2 days` is not.
 fn month_then_a_number(text: &str) -> bool {
     for month in MONTHS {
         let mut from = 0;
         while let Some(at) = text[from..].find(month) {
-            let after = &text[from + at + month.len()..];
-            let dated = after
+            let abs = from + at;
+            let before_ok = text[..abs]
                 .chars()
-                .skip_while(|c| c.is_whitespace())
-                .take(4)
-                .any(|c| c.is_ascii_digit());
+                .next_back()
+                .map_or(true, |c| !c.is_alphanumeric());
+            let after = &text[abs + month.len()..];
+            let after_ok = after
+                .chars()
+                .next()
+                .map_or(true, |c| !c.is_alphanumeric());
+            let dated = before_ok
+                && after_ok
+                && after
+                    .chars()
+                    .find(|c| !c.is_whitespace())
+                    .is_some_and(|c| c.is_ascii_digit());
             if dated {
                 return true;
             }
-            from += at + month.len();
+            from = abs + month.len();
         }
     }
     false
@@ -2243,7 +2301,7 @@ fn magnitude_short_form(text: &str) -> bool {
         let ends = !bytes.get(at + 1).is_some_and(u8::is_ascii_alphabetic);
         let after_number = matches!(
             text[..at].chars().next_back(),
-            Some(prev) if prev.is_ascii_digit() || prev == '.'
+            Some(prev) if prev.is_ascii_digit()
         );
         short && ends && after_number
     })
@@ -5055,5 +5113,24 @@ mod tests {
         let two = "which club did the striker join? how many goals did he score";
         assert_eq!(question_shape(two).clauses, 2);
         assert!(should_auto_decompose(two));
+    }
+
+    #[test]
+    fn abbreviations_and_short_colons_do_not_split_a_single_clause() {
+        for q in [
+            "What is the population of St. Louis, Missouri?",
+            "Who was Dr. Martin Luther King Jr. in the U.S. civil rights movement?",
+            "How do I fix error: cannot borrow as mutable in Rust?",
+        ] {
+            assert_eq!(question_shape(q).clauses, 1, "falsely split: {}", q);
+            assert!(!should_auto_decompose(q), "falsely auto-decomposed: {}", q);
+        }
+        assert!(!magnitude_short_form("meets at 10 a.m. and 5 p.m."));
+        assert!(magnitude_short_form("raised 1.2b in funding"));
+        assert!(!month_then_a_number("it may be 2 days late"));
+        assert!(month_then_a_number("on may 2 2024"));
+        let ents = query_entities("When was İstanbul founded by Émile?");
+        assert!(ents.iter().any(|e| e == "İstanbul"), "missed Turkish entity: {:?}", ents);
+        assert!(ents.iter().any(|e| e == "Émile"), "missed accented entity: {:?}", ents);
     }
 }

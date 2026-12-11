@@ -295,29 +295,18 @@ fn asks_count(query: &str) -> bool {
     COUNT_PHRASES.iter().any(|p| query.contains(p))
 }
 
-/// A four-digit number in the plausible year band.
+/// A standalone four-digit number in the plausible year band.
 fn has_year(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.len() < 4 {
-        return false;
-    }
-    for i in 0..=bytes.len() - 4 {
-        let window = &bytes[i..i + 4];
-        if !window.iter().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        // Four ASCII digits start and end on character boundaries, so the slice is safe.
-        if let Ok(year) = text[i..i + 4].parse::<u32>() {
-            if (1000..=2100).contains(&year) {
-                return true;
-            }
-        }
-    }
-    false
+    text.split(|c: char| !c.is_ascii_digit())
+        .any(|run| run.len() == 4 && matches!(run.parse::<u32>(), Ok(1000..=2100)))
 }
 
 fn has_money(text: &str) -> bool {
-    MONEY_MARKS.iter().any(|m| text.contains(m))
+    if text.contains(['$', '€', '£']) {
+        return true;
+    }
+    text.split(|c: char| !c.is_alphanumeric())
+        .any(|word| !word.is_empty() && MONEY_MARKS.contains(&word))
 }
 
 /// The best window of a page against the snippet already shown.
@@ -440,14 +429,66 @@ pub fn rerank_with_passages(
 
 // ------------------------------------------------------------------ the wire
 
+/// Whether a host is safe to fetch from the public web: never empty, never loopback, never a
+/// local domain, and never a private, link-local, unspecified or unique-local IP address.
+fn is_public_host(host: &str) -> bool {
+    let bare = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    if bare.is_empty()
+        || bare == "localhost"
+        || bare.ends_with(".localhost")
+        || bare.ends_with(".local")
+    {
+        return false;
+    }
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                !(v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast())
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg = v6.segments();
+                let unique_local = (seg[0] & 0xfe00) == 0xfc00;
+                let link_local = (seg[0] & 0xffc0) == 0xfe80;
+                let mapped_unsafe = if seg[0..5] == [0, 0, 0, 0, 0] && seg[5] == 0xffff {
+                    let v4 = std::net::Ipv4Addr::from(
+                        (u32::from(seg[6]) << 16) | u32::from(seg[7]),
+                    );
+                    v4.is_loopback()
+                        || v4.is_private()
+                        || v4.is_link_local()
+                        || v4.is_unspecified()
+                } else {
+                    false
+                };
+                !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || unique_local
+                    || link_local
+                    || mapped_unsafe)
+            }
+        };
+    }
+    true
+}
+
 /// Whether a row's url is worth one request.
 ///
-/// A page can only answer in HTML or text. A `.pdf` needs a reader this crate does not carry, a
-/// `.zip` is not a page at all, and a row from `man`, `rfc` or `arxiv` is already the abstract of
-/// the thing asked about, so its snippet is the answer and the page behind it adds nothing.
+/// A page can only answer in HTML or text, and only from a public host. A `.pdf` needs a reader
+/// this crate does not carry, a `.zip` is not a page at all, loopback/private hosts are never
+/// fetched, and a row from `man`, `rfc` or `arxiv` is already the abstract of the thing asked
+/// about, so its snippet is the answer and the page behind it adds nothing.
 pub fn should_fetch_url(row: &Row) -> bool {
     let url = row.url.trim();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return false;
+    }
+    if !is_public_host(&util::host_of(url)) {
         return false;
     }
     let base = url.split(['?', '#']).next().unwrap_or("");
@@ -536,10 +577,12 @@ pub fn verify_top_rows<W: FnMut(&str)>(
     rerank_with_passages(query, rows, &fetched)
 }
 
-/// One page as text, or the reason it was not read. Never panics into the caller.
+/// One page as text, or the reason it was not read. Never panics into the caller, and never
+/// follows redirects so a public search result cannot bounce into a loopback or private host.
 fn fetch_page_text(url: &str) -> Result<String, String> {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(FETCH_TIMEOUT_SECS)))
+        .max_redirects(0)
         .build();
     let agent: ureq::Agent = config.into();
     let mut resp = agent
@@ -730,5 +773,26 @@ mod tests {
         assert!(!"application/pdf".contains("html") && !"application/pdf".contains("text"));
         assert!("text/html; charset=utf-8".contains("html"));
         assert!("text/plain".contains("text"));
+    }
+
+    #[test]
+    fn private_and_loopback_hosts_are_never_fetched() {
+        for bad in [
+            "http://127.0.0.1:8888/search",
+            "http://localhost/admin",
+            "http://app.localhost/health",
+            "http://printer.local/status",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5/internal",
+            "http://192.168.1.1/",
+            "http://[::1]:8080/",
+            "http://[::ffff:127.0.0.1]/",
+        ] {
+            assert!(!should_fetch_url(&row("t", bad, "s")), "{} was allowed", bad);
+        }
+        assert!(should_fetch_url(&row("t", "https://en.wikipedia.org/wiki/Rust", "s")));
+        assert!(!has_money("neural network research in europe"));
+        assert!(!has_year("build 20240501 passed"));
+        assert!(has_year("published in 2024."));
     }
 }
