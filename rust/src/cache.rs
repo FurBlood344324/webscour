@@ -18,14 +18,34 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static SWEEP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde_json::{Map, Value};
 
 use crate::row::Row;
 
-/// How long an answer is served from disk. Long enough for a burst, short enough that a reader
-/// who asks again after lunch sees today's web.
+/// How long an answer is served from disk when nothing else says otherwise. Long enough for a
+/// burst, short enough that a reader who asks again after lunch sees today's web.
 pub const TTL_SECONDS: u64 = 1200;
+
+/// The shortest lifetime a caller may ask for. Below half a minute a file has not earned its
+/// line in the directory.
+pub const MIN_TTL_SECONDS: u64 = 30;
+
+/// The longest lifetime a caller may ask for: thirty days. Past that, "cached" quietly becomes
+/// "wrong", and a sweep would be trusting a clock nobody checked.
+pub const MAX_TTL_SECONDS: u64 = 2_592_000;
+
+/// What a cache file means. It is the first field of the hash, so bumping it retires every file
+/// an older binary wrote without touching the directory: a ranking or parsing change ships, and
+/// no reader is served rows produced by the shape it replaced.
+pub const KEY_EPOCH: &str = "2";
+
+/// How many writes sit between two opportunistic sweeps, and how many directory entries one
+/// sweep may look at. The cache is a convenience in front of a network call; a sweep must never
+/// become a walk of the whole directory on a hot path.
+const SWEEP_EVERY: u64 = 64;
+const SWEEP_BUDGET: usize = 512;
 
 /// What a cached answer belongs to. Equality of these five fields is equality of the question:
 /// the query text, the category that changes which engines answer, the broad flag that adds
@@ -41,24 +61,34 @@ pub struct Key<'a> {
     pub query: &'a str,
 }
 
-/// One cached answer: when it was written, how deep it was fetched, its rows, and the one footer
-/// the answer carried (the GitHub rate-limit line, when a broad answer asked GitHub).
+/// One cached answer: when it was written, how deep it was fetched, its rows, the one footer the
+/// answer carried (the GitHub rate-limit line, when a broad answer asked GitHub), and how long it
+/// is meant to live.
+///
+/// `ttl` is the writer's own verdict on its freshness, and it is the verdict that wins: a manpage
+/// written for a week stays a week even when the reader only expected twenty minutes. A file
+/// written before this field existed has `None` and is judged against [`TTL_SECONDS`], which is
+/// exactly how the cache behaved then.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub created: u64,
     pub limit: usize,
     pub rows: Vec<Row>,
     pub note: Option<String>,
+    pub ttl: Option<u64>,
 }
 
 impl Entry {
-    /// A fresh entry; [`put`] stamps `created` when it writes.
+    /// A fresh entry; [`put`] stamps `created` when it writes. No lifetime is claimed here: a
+    /// writer that knows how long its answer stays true sets `ttl` itself, or passes it to
+    /// [`put_with`].
     pub fn new(limit: usize, rows: Vec<Row>, note: Option<String>) -> Entry {
         Entry {
             created: 0,
             limit,
             rows,
             note,
+            ttl: None,
         }
     }
 }
@@ -77,11 +107,13 @@ fn fnv1a(state: u64, bytes: &[u8]) -> u64 {
 
 /// The file name for a question: 16 hex digits, and nothing else.
 ///
-/// FNV-1a over the five fields, each followed by a separator that is not a printable character,
-/// so `("ab", "c")` and `("a", "bc")` cannot land on the same digest by construction.
+/// FNV-1a over the key epoch and then the five fields, each followed by a separator that is not
+/// a printable character, so `("ab", "c")` and `("a", "bc")` cannot land on the same digest by
+/// construction.
 pub fn hash(key: &Key) -> String {
     let mut state = FNV_OFFSET;
     for field in [
+        KEY_EPOCH,
         key.source,
         key.category,
         if key.broad { "1" } else { "0" },
@@ -145,6 +177,56 @@ pub fn off(no_cache: bool) -> bool {
     off_flag(no_cache, std::env::var("WSC_NO_CACHE").ok().as_deref())
 }
 
+// ------------------------------------------------------------ the life of an answer
+
+/// Hold a requested lifetime inside the range the cache is willing to honour.
+pub fn clamp_ttl(secs: u64) -> u64 {
+    secs.clamp(MIN_TTL_SECONDS, MAX_TTL_SECONDS)
+}
+
+/// How long an answer from this source and category actually stays true.
+///
+/// One flat twenty minutes is wrong in both directions at once: a manual page or an RFC does not
+/// change this month, and a press release about a funding round is stale before the reader
+/// finishes the row list. The table is a heuristic, and a caller who says otherwise wins.
+pub fn ttl_for(source: &str, category: &str) -> u64 {
+    if category.eq_ignore_ascii_case("news") {
+        return 300;
+    }
+    match source {
+        // A fresh lane: the whole point of the answer is that it is today's.
+        "googlenews" | "bbc" => 300,
+        // Versioned manuals and standards: the text changes when a release ships, not at noon.
+        "man" | "rfc" | "archwiki" | "mdn" => 604_800,
+        // Stable documents with a slow editorial clock.
+        "wikipedia" | "wikidata" | "openalex" | "crossref" | "arxiv" | "arxiv-api"
+        | "europepmc" | "pubmed" | "pypi" | "npm" | "crates" | "wayback" | "hf" | "devto" => 86_400,
+        // The open web, and every route this table has not met yet.
+        _ => TTL_SECONDS,
+    }
+}
+
+/// `WSC_CACHE_TTL`, read in [`off_flag`]'s shape: trimmed, empty is not a number, a number is
+/// clamped, and anything else means "nobody said".
+pub fn ttl_env(raw: Option<&str>) -> Option<u64> {
+    let value = raw.map(str::trim).filter(|v| !v.is_empty())?;
+    value.parse::<u64>().ok().map(clamp_ttl)
+}
+
+/// The one lifetime a lookup uses, in the only order that respects the caller: an explicit flag,
+/// then the environment, then the table. An explicit number always outranks the heuristic.
+pub fn resolve_ttl(
+    cli_override: Option<u64>,
+    env_raw: Option<&str>,
+    source: &str,
+    category: &str,
+) -> u64 {
+    cli_override
+        .map(clamp_ttl)
+        .or_else(|| ttl_env(env_raw))
+        .unwrap_or_else(|| ttl_for(source, category))
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -152,25 +234,49 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Read one answer, [`now`](now_secs) being this second, and judging a file that never claimed a
+/// lifetime against [`TTL_SECONDS`].
+pub fn get_with_ttl(key: &Key, limit: usize, ttl_hint: u64) -> Option<Entry> {
+    get_with(&dir(), key, limit, now_secs(), ttl_hint)
+}
+
 /// Read one answer, [`now`](now_secs) being this second.
 pub fn get(dir: &Path, key: &Key, limit: usize) -> Option<Entry> {
     get_at(dir, key, limit, now_secs())
 }
 
-/// Read one answer as of `now`. An entry older than [`TTL_SECONDS`] is removed and missed, and so
-/// is one that cannot be parsed: neither could ever answer, and leaving them on disk only makes
+/// Read one answer as of `now`. An entry past its effective lifetime is removed and missed, and
+/// so is one that cannot be parsed: neither could ever answer, and leaving them on disk only makes
 /// the next read pay for them.
+///
+/// `ttl_hint` is only the fallback: the lifetime written with the entry wins, so a file written
+/// for a week is not thrown away by a reader that assumed twenty minutes.
 ///
 /// A hit also has to be at least as deep as the request: an answer fetched for `--limit 3` is not
 /// an answer for `--limit 8`, and serving it would report a thin web that is only a small file.
 pub fn get_at(dir: &Path, key: &Key, limit: usize, now: u64) -> Option<Entry> {
+    get_with(dir, key, limit, now, TTL_SECONDS)
+}
+
+/// [`get_at`] with an explicit lifetime for entries that never claimed one.
+pub fn get_with(
+    dir: &Path,
+    key: &Key<'_>,
+    limit: usize,
+    now: u64,
+    ttl_hint: u64,
+) -> Option<Entry> {
     let path = path(dir, key);
     let body = fs::read_to_string(&path).ok()?;
     let Some(mut entry) = decode(&body) else {
         let _ = fs::remove_file(&path);
         return None;
     };
-    if now.saturating_sub(entry.created) >= TTL_SECONDS {
+    let effective = entry.ttl.unwrap_or(ttl_hint);
+    // A clock that jumped backwards leaves `created` ahead of `now`; the entry is from a future
+    // that no longer exists, so it cannot answer. `saturating_sub` here hid that for as long as
+    // real time took to catch up.
+    if now < entry.created || now - entry.created >= effective {
         let _ = fs::remove_file(&path);
         return None;
     }
@@ -188,11 +294,23 @@ pub fn put(dir: &Path, key: &Key, entry: &Entry) {
     put_at(dir, key, entry, now_secs())
 }
 
-/// Write one answer as of `now`, through a temporary file and a rename, so a reader never sees
-/// half a file: the rename is the moment the entry exists.
+/// Write one answer that claims a lifetime of its own, through [`dir`].
+pub fn put_with_ttl(key: &Key, entry: &Entry, ttl: u64) {
+    put_with(&dir(), key, entry, now_secs(), Some(ttl))
+}
+
+/// Write one answer as of `now`. The lifetime the entry already carries wins; `ttl` is only
+/// stamped on it when the entry has none of its own.
 pub fn put_at(dir: &Path, key: &Key, entry: &Entry, now: u64) {
+    put_with(dir, key, entry, now, entry.ttl)
+}
+
+/// [`put_at`] that also stamps a lifetime, so a caller that computed one does not have to build a
+/// second entry to say so.
+pub fn put_with(dir: &Path, key: &Key<'_>, entry: &Entry, now: u64, ttl: Option<u64>) {
     let mut stamped = entry.clone();
     stamped.created = now;
+    stamped.ttl = entry.ttl.or(ttl);
     let body = encode(&stamped);
     let _ = fs::create_dir_all(dir);
     let target = path(dir, key);
@@ -212,7 +330,77 @@ pub fn put_at(dir: &Path, key: &Key, entry: &Entry, now: u64) {
     }
     if fs::rename(&tmp, &target).is_err() {
         let _ = fs::remove_file(&tmp);
+        return;
     }
+    // Opportunistic collection, once every few dozen writes: a bounded look at the directory, so
+    // that files nobody asks for again do not accumulate forever. Never on the read path, and
+    // never a walk of the whole directory when the cache is large.
+    if SWEEP_SEQ.fetch_add(1, Ordering::Relaxed) & (SWEEP_EVERY - 1) == 0 {
+        let _ = sweep(dir, now, SWEEP_BUDGET);
+    }
+}
+
+/// Collect dead files, looking at no more than `budget` directory entries, and return how many
+/// were removed.
+///
+/// Two rules keep it safe when another process is writing in the same directory: a file whose
+/// modification time is newer than `now - 30` is never touched, because it may be a temporary file
+/// mid-rename, and every IO step is a `let _ =`, so a sweep can never turn a write into an error.
+/// An entry is dead when it no longer parses, or when it is past its own lifetime (or
+/// [`TTL_SECONDS`] when it never claimed one). Orphaned `.tmp` files are collected after ten
+/// minutes, since no rename takes that long.
+pub fn sweep(dir: &Path, now: u64, budget: usize) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let floor = now.saturating_sub(30);
+    let mut removed = 0usize;
+    // The budget is spent on directory entries, not on files: one sweep may look at this many
+    // names and no more, which is what keeps it off a hot path whatever the directory holds.
+    for entry in entries.flatten().take(budget) {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let mtime = modified
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if mtime > floor {
+            // A concurrent writer may still own this file.
+            continue;
+        }
+        match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+            "tmp" => {
+                if now.saturating_sub(mtime) > 600 && fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+            }
+            "json" => {
+                let Ok(body) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let dead = match decode(&body) {
+                    None => true,
+                    Some(entry) => {
+                        let effective = entry.ttl.unwrap_or(TTL_SECONDS);
+                        now < entry.created || now - entry.created >= effective
+                    }
+                };
+                if dead && fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+            }
+            _ => continue,
+        }
+    }
+    removed
 }
 
 // ------------------------------------------------------------------ the file body
@@ -223,6 +411,11 @@ fn encode(entry: &Entry) -> String {
     doc.insert("limit".into(), Value::from(entry.limit as u64));
     if let Some(note) = &entry.note {
         doc.insert("note".into(), Value::String(note.clone()));
+    }
+    // Only a writer that claimed a lifetime says so, which keeps every file written before the
+    // field existed byte for byte what it was.
+    if let Some(ttl) = entry.ttl {
+        doc.insert("ttl".into(), Value::from(ttl));
     }
     doc.insert(
         "rows".into(),
@@ -292,6 +485,7 @@ fn decode(body: &str) -> Option<Entry> {
         limit,
         rows: out,
         note,
+        ttl: doc.get("ttl").and_then(Value::as_u64),
     })
 }
 
@@ -513,5 +707,132 @@ mod tests {
         for off_value in [None, Some(""), Some("0"), Some("false"), Some("no")] {
             assert!(!off_flag(false, off_value), "{:?} switched it off", off_value);
         }
+    }
+
+    // ---------------------------------------------------------- lifetimes and collection
+
+    /// Write an entry straight to its file, so a test can place `created` and the lifetime
+    /// without going through the writer (which sweeps on its own schedule).
+    fn write_entry(dir: &Path, k: &Key, created: u64, ttl: Option<u64>) {
+        let mut entry = Entry::new(5, rows(), None);
+        entry.created = created;
+        entry.ttl = ttl;
+        fs::write(path(dir, k), encode(&entry)).unwrap();
+    }
+
+    #[test]
+    fn news_and_man_pages_get_different_lifetimes() {
+        // A manual page is the same text next month; a press release is not the same text at all.
+        assert_eq!(ttl_for("man", ""), 604_800);
+        assert_eq!(ttl_for("mdn", ""), 604_800);
+        assert_eq!(ttl_for("web", "news"), 300);
+        assert_eq!(ttl_for("googlenews", ""), 300);
+        assert_eq!(ttl_for("bbc", ""), 300);
+        assert_eq!(ttl_for("wikipedia", ""), 86_400);
+        assert_eq!(ttl_for("arxiv", ""), 86_400);
+        // the open web keeps the twenty minutes the module was built on
+        assert_eq!(ttl_for("web", ""), TTL_SECONDS);
+        // the category is spelled by a caller, not by us
+        assert_eq!(ttl_for("web", "NEWS"), 300);
+    }
+
+    #[test]
+    fn an_explicit_ttl_outranks_the_table() {
+        assert_eq!(ttl_env(Some("60")), Some(60));
+        assert_eq!(ttl_env(Some(" 90 ")), Some(90));
+        assert_eq!(ttl_env(Some("  ")), None, "an empty value was a lifetime");
+        assert_eq!(ttl_env(Some("abc")), None, "a word was a lifetime");
+        assert_eq!(ttl_env(Some("-5")), None, "a negative value was a lifetime");
+        assert_eq!(ttl_env(None), None);
+        // the floor and the ceiling are the same rule, applied by the same function
+        assert_eq!(ttl_env(Some("10")), Some(30));
+        assert_eq!(clamp_ttl(10), MIN_TTL_SECONDS);
+        assert_eq!(clamp_ttl(u64::MAX), MAX_TTL_SECONDS);
+        // flag, then environment, then the table
+        assert_eq!(resolve_ttl(Some(120), Some("60"), "man", ""), 120);
+        assert_eq!(resolve_ttl(None, Some("60"), "man", ""), 60);
+        assert_eq!(resolve_ttl(None, None, "man", ""), 604_800);
+        assert_eq!(resolve_ttl(Some(5), None, "web", ""), 30);
+    }
+
+    #[test]
+    fn the_writer_ttl_expires_the_entry_not_the_reader_ttl() {
+        let dir = scratch("writer-ttl");
+        let k = key("funding round this hour");
+        put_with(&dir, &k, &Entry::new(5, rows(), None), 1_000, Some(60));
+        assert!(get_with(&dir, &k, 5, 1_000 + 59, TTL_SECONDS).is_some());
+        assert!(
+            get_with(&dir, &k, 5, 1_000 + 120, TTL_SECONDS).is_none(),
+            "the reader's 1200 s outlived the writer's 60 s"
+        );
+        assert!(!path(&dir, &k).exists(), "an expired entry was left on disk");
+        // and the other direction: the writer's week is not cut to the reader's twenty minutes
+        put_with(&dir, &k, &Entry::new(5, rows(), None), 1_000, Some(604_800));
+        assert!(get_with(&dir, &k, 5, 1_000 + 100_000, TTL_SECONDS).is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_without_a_ttl_field_still_lives_1200_seconds() {
+        let dir = scratch("no-ttl");
+        let k = key("written by an older binary");
+        let file = path(&dir, &k);
+        fs::write(&file, r#"{"created":1000,"limit":5,"rows":[]}"#).unwrap();
+        assert!(get_at(&dir, &k, 5, 1_000 + TTL_SECONDS - 1).is_some());
+        assert!(
+            get_at(&dir, &k, 5, 1_000 + TTL_SECONDS).is_none(),
+            "a file with no lifetime claimed outlived the old twenty minutes"
+        );
+        assert!(!file.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sweep_removes_only_expired_files() {
+        let dir = scratch("sweep");
+        // `now` ahead of the real clock, so the concurrent-writer guard (which reads mtime) sees
+        // files that were written long ago and is willing to look at them at all.
+        let now = now_secs() + 3_600;
+        let fresh = key("fresh question");
+        let stale = key("stale question");
+        write_entry(&dir, &fresh, now, None);
+        write_entry(&dir, &stale, now - 2_000, None);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(sweep(&dir, now, 512), 1, "the sweep removed the wrong number");
+        assert!(path(&dir, &fresh).exists(), "a live entry was swept");
+        assert!(!path(&dir, &stale).exists(), "an expired entry survived the sweep");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sweep_respects_its_budget() {
+        let dir = scratch("sweep-budget");
+        let now = now_secs() + 3_600;
+        // Six hundred files, half of them long dead: a sweep that ignored its budget would clear
+        // three hundred of them in one go and turn a write into a filesystem walk.
+        for i in 0..600u64 {
+            let mut entry = Entry::new(5, rows(), None);
+            entry.created = if i & 1 == 0 { now - 10_000 } else { now };
+            fs::write(dir.join(format!("f{:04}.json", i)), encode(&entry)).unwrap();
+        }
+        let removed = sweep(&dir, now, 8);
+        assert!(removed <= 8, "the sweep removed {} files on a budget of 8", removed);
+        assert!(fs::read_dir(&dir).unwrap().count() >= 592, "the sweep cleared the directory");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_clock_that_jumps_backwards_still_expires() {
+        let dir = scratch("backwards-clock");
+        let k = key("written in a future that no longer exists");
+        // The clock said 5000 when this was written, then someone corrected it to 1000. The file
+        // is now from the future: no subtraction can say how old it is, so it cannot answer.
+        put_at(&dir, &k, &Entry::new(5, rows(), None), 5_000);
+        assert!(
+            get_at(&dir, &k, 5, 1_000).is_none(),
+            "an entry from the future answered a question asked after the jump"
+        );
+        assert!(!path(&dir, &k).exists(), "the impossible entry was left on disk");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

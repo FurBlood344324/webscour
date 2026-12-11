@@ -26,6 +26,7 @@ pub const FIX_ARXIV: &str = include_str!("../tests/fixtures/arxiv.xml");
 pub const FIX_ARXIV_API: &str = include_str!("../tests/fixtures/arxiv_api.xml");
 pub const FIX_DSC: &str = include_str!("../tests/fixtures/discourse.json");
 pub const FIX_WIKIPEDIA: &str = include_str!("../tests/fixtures/wikipedia.json");
+pub const FIX_WIKIDATA: &str = include_str!("../tests/fixtures/wikidata.json");
 pub const FIX_OPENALEX: &str = include_str!("../tests/fixtures/openalex.json");
 pub const FIX_CROSSREF: &str = include_str!("../tests/fixtures/crossref.json");
 pub const FIX_EUROPEPMC: &str = include_str!("../tests/fixtures/europepmc.json");
@@ -99,6 +100,9 @@ fn checks() -> Vec<Check> {
         ("arxiv atom", arxiv),
         ("discourse search", discourse_search),
         ("wikipedia", wikipedia),
+        ("wikidata entities", wikidata_entities),
+        ("cli flag shape", cli_flag_shape),
+        ("cache ttl table", cache_ttl_table),
         ("openalex", openalex),
         ("crossref", crossref),
         ("arxiv api date", arxiv_api),
@@ -909,6 +913,50 @@ fn wikipedia() -> Result<(), String> {
     )?;
     want(!r[0].snippet.contains("span"), || r[0].snippet.clone())?;
     want(r[0].published.is_none(), || "a wiki article grew a publication date".into())
+}
+
+fn wikidata_entities() -> Result<(), String> {
+    let r = sources::parse_wikidata(FIX_WIKIDATA, 5);
+    want(r.len() == 3, || format!("{} rows", r.len()))?;
+    want(r[0].title == "Marie Curie", || r[0].title.clone())?;
+    want(r[0].url == "https://www.wikidata.org/wiki/Q7186", || r[0].url.clone())?;
+    want(
+        r.iter().all(|row| row.url.starts_with("https://")),
+        || "a wikidata row kept a protocol-relative url".into(),
+    )?;
+    want(
+        sources::clean_entity_query("Who was Marie Curie?") == "Marie Curie",
+        || sources::clean_entity_query("Who was Marie Curie?"),
+    )
+}
+
+fn cli_flag_shape() -> Result<(), String> {
+    want(
+        util::cli_shape("low-rank adaptation e-commerce").is_none(),
+        || "internal hyphens triggered cli_shape".into(),
+    )?;
+    let shape = util::cli_shape("systemd journalctl --vacuum-time")
+        .ok_or_else(|| "flag-shaped query missed cli_shape".to_string())?;
+    want(shape.sanitized == "systemd journalctl", || shape.sanitized.clone())?;
+    want(shape.commands == vec!["journalctl", "systemd"], || {
+        format!("{:?}", shape.commands)
+    })?;
+    let terms = util::terms("rg --files-with-matches");
+    want(terms.iter().any(|t| t == "rg"), || format!("rg dropped: {:?}", terms))?;
+    want(
+        terms.iter().any(|t| t == "files-with-matches"),
+        || format!("flag stem missing: {:?}", terms),
+    )
+}
+
+fn cache_ttl_table() -> Result<(), String> {
+    want(cache::ttl_for("web", "news") == 300, || "news ttl changed".into())?;
+    want(cache::ttl_for("man", "") == 604_800, || "man ttl changed".into())?;
+    want(cache::ttl_for("wikidata", "") == 86_400, || "wikidata ttl changed".into())?;
+    want(
+        cache::resolve_ttl(Some(60), Some("999"), "man", "") == 60,
+        || "cli ttl did not override env/table".into(),
+    )
 }
 
 fn openalex() -> Result<(), String> {

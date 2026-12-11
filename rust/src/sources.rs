@@ -30,8 +30,13 @@ const JSON_ACCEPT: &str = "application/json";
 
 /// The names `--source` accepts from the API table. `arxiv` is the API route already
 /// (`export.arxiv.org`), so `arxiv-api` is an alias for it rather than a second implementation.
-pub const API_SOURCES: [&str; 19] = [
+///
+/// `wikidata` is an entity index and not a search engine: it resolves a name to its item, which is
+/// the answer to `who is` and `what is` questions, and it is asked with the question scaffolding
+/// already removed ([`clean_entity_query`]) because it matches labels, not sentences.
+pub const API_SOURCES: [&str; 20] = [
     "wikipedia",
+    "wikidata",
     "openalex",
     "crossref",
     "arxiv",
@@ -186,19 +191,175 @@ fn get_arr<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 
 // ------------------------------------------------------------------ pure parsers
 
-/// MediaWiki `list=search`. The snippet carries `<span class="searchmatch">` highlight markup.
+/// MediaWiki `list=search`. The snippet carries `<span class="searchmatch">` highlight markup and
+/// the escaped entities MediaWiki writes its prose with. The tags come off before the entities are
+/// decoded, never after: decoding first would turn an escaped `&lt;b&gt;` into a tag `strip_tags`
+/// then eats, and a page that prints a literal `<b>` would lose it.
 pub fn parse_wikipedia(doc: &Value) -> Vec<Row> {
     let mut out = Vec::new();
     for it in get_arr(doc.get("query").unwrap_or(&Value::Null), "search") {
-        let title = get_str(it, "title").to_string();
-        let snippet = strip_tags(get_str(it, "snippet"));
+        let title = get_str(it, "title").trim();
+        if title.is_empty() {
+            continue;
+        }
+        let snippet = html_unescape(&strip_tags(get_str(it, "snippet")));
         let slug = util::quote(&title.replace(' ', "_"), "()_,-");
         out.push(Row::new(
-            &title,
+            title,
             &format!("https://en.wikipedia.org/wiki/{}", slug),
             &snippet,
         ));
     }
+    out
+}
+
+/// The spelling MediaWiki suggests for a query it answered under a correction: `who is marie
+/// curie` comes back with `maria curie`, while the rows above it are the answer to the question as
+/// asked. Reported, never followed on its own: re-asking would spend a second request of someone
+/// else's endpoint without the caller knowing it happened.
+pub fn wikipedia_suggestion(body: &str) -> Option<String> {
+    let doc: Value = serde_json::from_str(body).ok()?;
+    let suggestion = doc
+        .get("query")
+        .and_then(|q| q.get("searchinfo"))
+        .and_then(|i| i.get("suggestion"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .trim();
+    if suggestion.is_empty() {
+        None
+    } else {
+        Some(suggestion.to_string())
+    }
+}
+
+/// The English scaffolding a question carries in front of the name it is really about.
+/// `wbsearchentities` matches labels and aliases and does no full text, so `who is` is spent on a
+/// label nobody has. Longest first, so `tell me about` is not read as `tell me`.
+const ENTITY_PREFIXES: [&str; 11] = [
+    "tell me about",
+    "who were",
+    "who was",
+    "who is",
+    "what was",
+    "what are",
+    "what is",
+    "where is",
+    "the",
+    "an",
+    "a",
+];
+
+/// The subject of a question, for an index that matches names.
+///
+/// `who is Marie Curie?` is a question about a person, and an entity index knows the person, not
+/// the sentence: the interrogative and the article come off the front, the question mark comes off
+/// the end, and runs of whitespace collapse to one space. The query is asked as written when
+/// nothing but scaffolding is left, because an empty search parameter is a request spent on
+/// nothing.
+pub fn clean_entity_query(query: &str) -> String {
+    let base = collapse(query.trim_end_matches('?'));
+    let mut rest = base.clone();
+    loop {
+        // `to_ascii_lowercase` maps one byte to one byte, so an offset in the lowercased copy is
+        // the same offset in `rest`, and every prefix is ASCII: the slice cannot split a char.
+        let lower = rest.to_ascii_lowercase();
+        let mut cut: Option<usize> = None;
+        for prefix in ENTITY_PREFIXES {
+            if let Some(tail) = lower.strip_prefix(prefix) {
+                // A prefix is a whole word: `theatre` keeps its `the`.
+                if tail.is_empty() || tail.starts_with(char::is_whitespace) {
+                    cut = Some(prefix.len());
+                    break;
+                }
+            }
+        }
+        let Some(len) = cut else { return rest };
+        let tail = rest[len..].trim();
+        if tail.is_empty() {
+            return base;
+        }
+        rest = tail.to_string();
+    }
+}
+
+/// `display.<field>.value`: the per-language text an entry can carry beside the flat
+/// `label`/`description` fields, which are the ones that go missing first.
+fn display_value<'a>(item: &'a Value, field: &str) -> &'a str {
+    item.get("display")
+        .and_then(|d| d.get(field))
+        .and_then(|d| d.get("value"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+}
+
+/// The page an entry names. The payload's own `url` is protocol relative
+/// (`//www.wikidata.org/wiki/Q7186`) and is never printed as written; the id is the same page in a
+/// form that cannot be relative.
+fn wikidata_url(item: &Value) -> String {
+    let id = get_str(item, "id").trim();
+    if !id.is_empty() {
+        return format!("https://www.wikidata.org/wiki/{}", id);
+    }
+    let url = get_str(item, "url").trim();
+    if let Some(host) = url.strip_prefix("//") {
+        format!("https://{}", host)
+    } else if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Wikidata's `wbsearchentities`: `search[]` carries an entity id, its label and one line of
+/// prose, which is what a `who is` or `what is` question is asking for.
+///
+/// The route is an entity index, not a search engine: `title` comes from `label` (then
+/// `display.label.value`, then the entry's own `title`), `snippet` from `description` (then
+/// `display.description.value`), and there is no publication date to carry. An entry with neither
+/// a label nor a description is a Q-id with no prose: nothing to print, so no row. The body is
+/// taken as written because this parser is also the one the live fetcher uses; a body that is not
+/// JSON yields no rows rather than a guess.
+pub fn parse_wikidata(body: &str, limit: usize) -> Vec<Row> {
+    let Ok(doc) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    wikidata_rows(&doc, limit)
+}
+
+/// The row half of [`parse_wikidata`], for a body the caller already parsed.
+fn wikidata_rows(doc: &Value, limit: usize) -> Vec<Row> {
+    let mut out = Vec::new();
+    for item in get_arr(doc, "search") {
+        let flat_label = get_str(item, "label").trim();
+        let label = if flat_label.is_empty() {
+            display_value(item, "label").trim()
+        } else {
+            flat_label
+        };
+        let flat_description = get_str(item, "description").trim();
+        let description = if flat_description.is_empty() {
+            display_value(item, "description").trim()
+        } else {
+            flat_description
+        };
+        if label.is_empty() && description.is_empty() {
+            continue;
+        }
+        let url = wikidata_url(item);
+        if url.is_empty() {
+            continue;
+        }
+        let mut title = label;
+        if title.is_empty() {
+            title = get_str(item, "title").trim();
+        }
+        if title.is_empty() {
+            title = get_str(item, "id").trim();
+        }
+        out.push(Row::new(title, &url, description).with_engines(vec!["wikidata".to_string()]));
+    }
+    out.truncate(limit);
     out
 }
 
@@ -648,7 +809,8 @@ pub fn parse_mdn(doc: &Value) -> Vec<Row> {
     out
 }
 
-/// MediaWiki `list=search`. The snippet carries `<span class="searchmatch">` highlight markup.
+/// MediaWiki `list=search`. The snippet carries `<span class="searchmatch">` highlight markup and
+/// the escaped entities the API writes its prose with, and both come off before the row is built.
 /// A title keeps its slash: `Systemd/Journal` is a subpage, not a path to escape.
 pub fn parse_archwiki(doc: &Value) -> Vec<Row> {
     let mut out = Vec::new();
@@ -662,7 +824,7 @@ pub fn parse_archwiki(doc: &Value) -> Vec<Row> {
         out.push(Row::new(
             title,
             &format!("https://wiki.archlinux.org/title/{}", slug),
-            &strip_tags(get_str(it, "snippet")),
+            &html_unescape(&strip_tags(get_str(it, "snippet"))),
         ));
     }
     out
@@ -1173,6 +1335,22 @@ pub fn wikipedia(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
     Ok(rows)
 }
 
+/// Wikidata's entity index: one request, `wbsearchentities`, with the question scaffolding taken
+/// off the query first. `type=item` keeps properties out of the answer, because a property match
+/// (`stated in`, `instance of`) otherwise outranks the entity the question names.
+///
+/// Wikimedia asks for serial requests and a descriptive caller, which is the reason this is one
+/// source and never part of a bundle: nothing here fires twice at `*.wikidata.org` in one second.
+pub fn wikidata(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
+    let url = format!(
+        "https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&uselang=en&type=item&limit={}&search={}",
+        limit,
+        util::quote_plus(&clean_entity_query(query))
+    );
+    let doc = net::get_json(&url, Some(JSON_ACCEPT), net::TIMEOUT)?;
+    Ok(wikidata_rows(&doc, limit))
+}
+
 pub fn openalex(query: &str, limit: usize) -> Result<Vec<Row>, FetchError> {
     let url = format!(
         "https://api.openalex.org/works?per-page={}&search={}",
@@ -1472,6 +1650,7 @@ pub type Fetcher = fn(&str, usize) -> Result<Vec<Row>, FetchError>;
 pub fn fetcher(name: &str) -> Option<Fetcher> {
     let f: Fetcher = match name {
         "wikipedia" => wikipedia,
+        "wikidata" => wikidata,
         "openalex" => openalex,
         "crossref" => crossref,
         "arxiv" | "arxiv-api" => arxiv_api,
@@ -1682,6 +1861,101 @@ mod tests {
         assert_eq!(rows[0].url, "https://en.wikipedia.org/wiki/Transformer_(deep_learning)");
         assert!(!rows[0].snippet.contains("span"));
         assert!(rows[0].published.is_none(), "an article has no publication date");
+    }
+
+    #[test]
+    fn a_wikipedia_snippet_is_decoded_after_its_markup_is_stripped() {
+        let doc = v(r#"{"query":{"search":[{"title":"Caf\u00e9 \"culture\"",
+            "snippet":"&quot;Caf\u00e9&quot; &amp; <span class=\"searchmatch\">bar</span>"}]}}"#);
+        let row = &parse_wikipedia(&doc)[0];
+        assert_eq!(row.title, "Caf\u{e9} \"culture\"");
+        assert_eq!(row.snippet, "\"Caf\u{e9}\" & bar");
+        assert!(!row.snippet.contains("&quot;"), "an entity was printed as written");
+        // an escaped tag is text the page printed, so it survives the tag stripper
+        let escaped = v(r#"{"query":{"search":[{"title":"T","snippet":"&lt;b&gt;not a tag"}]}}"#);
+        assert_eq!(parse_wikipedia(&escaped)[0].snippet, "<b>not a tag");
+        // a titleless entry has no page to open
+        assert!(parse_wikipedia(&v(r#"{"query":{"search":[{"snippet":"x"}]}}"#)).is_empty());
+    }
+
+    #[test]
+    fn wikipedia_reports_the_spelling_it_would_have_searched() {
+        let body = r#"{"query":{"searchinfo":{"totalhits":3891,"suggestion":"maria curie",
+            "suggestionsnippet":"maria curie"},"search":[]}}"#;
+        assert_eq!(wikipedia_suggestion(body).as_deref(), Some("maria curie"));
+        assert!(wikipedia_suggestion(r#"{"query":{"searchinfo":{"totalhits":3}}}"#).is_none());
+        assert!(wikipedia_suggestion(r#"{"query":{"searchinfo":{"suggestion":"  "}}}"#).is_none());
+        assert!(wikipedia_suggestion("not json").is_none());
+    }
+
+    #[test]
+    fn entity_questions_reach_the_index_without_their_scaffolding() {
+        assert_eq!(clean_entity_query("who is Marie Curie?"), "Marie Curie");
+        assert_eq!(clean_entity_query("What was the Manhattan Project?"), "Manhattan Project");
+        assert_eq!(clean_entity_query("tell me about the Eiffel Tower"), "Eiffel Tower");
+        assert_eq!(clean_entity_query("  where   is  Ubud  "), "Ubud");
+        assert_eq!(clean_entity_query("Marie Curie"), "Marie Curie");
+        // a prefix is a whole word, so a name that starts with one keeps every letter
+        assert_eq!(clean_entity_query("theatre history"), "theatre history");
+        assert_eq!(clean_entity_query("whistle stop"), "whistle stop");
+    }
+
+    #[test]
+    fn a_query_that_is_nothing_but_scaffolding_is_asked_as_written() {
+        assert_eq!(clean_entity_query("who is"), "who is");
+        assert_eq!(clean_entity_query("the"), "the");
+        assert_eq!(clean_entity_query(""), "");
+    }
+
+    #[test]
+    fn wikidata_rows_are_entity_pages_with_their_description() {
+        let body = r#"{"searchinfo":{"search":"Marie Curie"},"search":[
+            {"id":"Q7186","title":"Q7186","url":"//www.wikidata.org/wiki/Q7186",
+             "label":"Marie Curie","description":"Polish-born French physicist and chemist"},
+            {"id":"Q114939443","title":"Q114939443","label":"Marie Curie",
+             "description":"2022 Czech book edition"}]}"#;
+        let rows = parse_wikidata(body, 5);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Marie Curie");
+        assert_eq!(rows[0].url, "https://www.wikidata.org/wiki/Q7186");
+        assert!(rows[0].snippet.contains("physicist"));
+        assert_eq!(rows[0].engines, vec!["wikidata"]);
+        assert!(rows[0].published.is_none(), "an entity has no publication date");
+        assert_eq!(rows[1].url, "https://www.wikidata.org/wiki/Q114939443");
+    }
+
+    #[test]
+    fn a_wikidata_entry_with_no_label_and_no_prose_is_not_a_row() {
+        let body = r#"{"search":[
+            {"id":"Q1","title":"Q1","label":"","description":""},
+            {"id":"Q2","title":"Q2","display":{"label":{"value":"Label from display"},
+                "description":{"value":"Description from display"}}},
+            {"id":"Q3","title":"Q3","label":"","description":"only a description"}]}"#;
+        let rows = parse_wikidata(body, 10);
+        assert_eq!(rows.len(), 2, "the entry with no prose survived");
+        assert_eq!(rows[0].title, "Label from display");
+        assert_eq!(rows[0].snippet, "Description from display");
+        assert_eq!(rows[1].title, "Q3", "prose without a label still names its page");
+    }
+
+    #[test]
+    fn wikidata_never_prints_a_protocol_relative_url_and_cuts_at_the_limit() {
+        let body = r#"{"search":[{"id":"Q1","label":"One"},{"id":"Q2","label":"Two"}]}"#;
+        let rows = parse_wikidata(body, 1);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].snippet.is_empty());
+        let no_id = r#"{"search":[{"url":"//www.wikidata.org/wiki/Q9","label":"Nine"}]}"#;
+        let row = &parse_wikidata(no_id, 5)[0];
+        assert_eq!(row.url, "https://www.wikidata.org/wiki/Q9");
+        assert!(parse_wikidata("not json", 5).is_empty());
+    }
+
+    #[test]
+    fn archwiki_snippets_lose_their_escaped_quotes_too() {
+        let doc = v(
+            r#"{"query":{"search":[{"title":"Systemd","snippet":"&quot;unit&quot; files"}]}}"#,
+        );
+        assert_eq!(parse_archwiki(&doc)[0].snippet, "\"unit\" files");
     }
 
     #[test]

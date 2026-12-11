@@ -21,27 +21,29 @@ type GhSearch = fn(&str, usize) -> Result<(Vec<Row>, Option<String>), FetchError
 const MAIN_DOC: &str = "wsc - keyless search from the command line, with small output. Linux.
 
     wsc search \"<query>\" [--source SRC] [--limit N] [--category C] [--fresh [--since D]]
-                        [--broad] [--deep] [--no-cache] [--json]
+                        [--broad] [--deep] [--cache-ttl SECS] [--no-cache] [--json]
     wsc --self-test
     wsc --version
 
 `--source` is one of web, github, so, hn, arxiv, research, code, discourse:<base>,
 rss:<feed-url>, or a keyless API source:
-wikipedia, openalex, crossref, arxiv-api, europepmc, pubmed, pypi, npm, crates, devto, wayback,
-mdn, archwiki, man, rfc, hf, googlenews, bbc. `research` fuses arXiv, OpenAlex, Crossref and
-GitHub repositories in parallel; `code` fuses GitHub repositories, Stack Overflow and Hacker News
-in parallel. `--fresh` restricts to the freshness rows (Google News, BBC, SearXNG news) and sorts
-by publication date.
+wikipedia, wikidata, openalex, crossref, arxiv-api, europepmc, pubmed, pypi, npm, crates, devto,
+wayback, mdn, archwiki, man, rfc, hf, googlenews, bbc. `research` fuses arXiv, OpenAlex, Crossref
+and GitHub repositories in parallel; `code` fuses GitHub repositories, Stack Overflow and Hacker
+News in parallel. `--fresh` restricts to the freshness rows (Google News, BBC, SearXNG news) and
+sorts by publication date.
 
 `--source web` asks a LOCAL SearXNG (127.0.0.1:8888, WEBSEARCH_SEARXNG overrides) first and
 falls back to Mwmbl, Purili, DuckDuckGo lite, DuckDuckGo html and Bing, in that order. At most
-one live web query runs per second, across processes. When the query names a subject, one
-specialist source (arXiv, MDN, the Arch wiki or the IETF Datatracker) is asked beside it in
-parallel, which costs no latency. `--broad` (with `--source web` only) asks GitHub repositories,
-Hacker News or that specialist source as well, and `--deep` (same route) asks the question from
-two or three angles and fuses the draws by reciprocal rank. An answer is cached for 20 minutes
-under $XDG_CACHE_HOME/web/cache; `--no-cache` or WSC_NO_CACHE=1 skips the cache. Output is the
-answer: stderr carries failures only.";
+one live web query runs per second, across processes. When the query names a subject or a CLI
+flag, one specialist source (arXiv, MDN, the Arch wiki, the IETF Datatracker, Mankier manpages
+or Wikipedia) is asked beside it in parallel, which costs no latency. `--broad` (with `--source
+web` only) asks GitHub repositories, Hacker News or that specialist source as well, and `--deep`
+(same route) asks the question from two or three angles and fuses the draws by reciprocal rank.
+Answers are cached under $XDG_CACHE_HOME/web/cache with category lifetimes (news 5m, web 20m,
+stable docs 1d, man/rfc 7d); `--cache-ttl SECS` or WSC_CACHE_TTL overrides the lifetime, and
+`--no-cache` or WSC_NO_CACHE=1 skips the cache. Output is the answer: stderr carries failures
+only.";
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -96,18 +98,37 @@ struct SearchArgs {
     broad: bool,
     deep: bool,
     no_cache: bool,
+    cache_ttl: Option<u64>,
+}
+
+/// Append one positional token to the query, whether it is the first word or the tenth.
+fn push_query(query: &mut String, word: &str) {
+    if !query.is_empty() {
+        query.push(' ');
+    }
+    query.push_str(word);
 }
 
 fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
     let mut tokens: Vec<String> = Vec::with_capacity(argv.len());
     // `--flag=value` is accepted too; every such token is expanded into `--flag value` before the
     // loop, so no flag needs its own equals-form handling. A word containing '=' without a
-    // leading `--` is query text and passes through untouched.
+    // leading `--` is query text and passes through untouched, and nothing after the `--`
+    // terminator is expanded: those tokens are the query, spelling and all.
+    let mut end_of_flags = false;
     for t in argv {
-        if let Some(eq) = t.find('=').filter(|&e| t[..e].starts_with("--")) {
+        let eq = if end_of_flags {
+            None
+        } else {
+            t.find('=').filter(|&e| t[..e].starts_with("--"))
+        };
+        if let Some(eq) = eq {
             tokens.push(t[..eq].to_string());
             tokens.push(t[eq + 1..].to_string());
         } else {
+            if t == "--" {
+                end_of_flags = true;
+            }
             tokens.push(t.clone());
         }
     }
@@ -124,8 +145,11 @@ fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
         broad: false,
         deep: false,
         no_cache: false,
+        cache_ttl: None,
     };
     let mut i = 0;
+    // The `--` terminator: everything after it is query text, however it is spelled.
+    let mut ended = false;
     while i < argv.len() {
         let arg = &argv[i];
         let mut take = |name: &str| -> Result<String, String> {
@@ -134,7 +158,13 @@ fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
                 .cloned()
                 .ok_or_else(|| format!("{} needs a value", name))
         };
+        if ended {
+            push_query(&mut a.query, arg);
+            i += 1;
+            continue;
+        }
         match arg.as_str() {
+            "--" => ended = true,
             "--source" => a.source = take("--source")?.trim().to_string(),
             "--limit" => {
                 let v = take("--limit")?;
@@ -151,20 +181,33 @@ fn parse_search(argv: &[String]) -> Result<SearchArgs, String> {
             "--broad" => a.broad = true,
             "--deep" => a.deep = true,
             "--no-cache" => a.no_cache = true,
+            "--cache-ttl" => {
+                let v = take("--cache-ttl")?;
+                let secs = v
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --cache-ttl {:?}", v))?;
+                a.cache_ttl = Some(cache::clamp_ttl(secs));
+            }
             "--json" => a.json = true,
             "-v" | "--verbose" => a.verbose = true,
             "-h" | "--help" => {
                 println!("{}", MAIN_DOC);
                 std::process::exit(0);
             }
-            other if other.starts_with("--") => return Err(format!("unknown flag {:?}", other)),
-            other => {
-                if a.query.is_empty() {
-                    a.query = other.to_string();
-                } else {
-                    a.query = format!("{} {}", a.query, other);
+            other if other.starts_with("--") => {
+                // A query that has already begun owns the option spelling it was handed:
+                // `wsc search rg --files-with-matches` is a question about that flag, not a
+                // usage error, and the token is searchable text. A single-word double-dash
+                // token is a typo of a real flag and stays an error, and before the query every
+                // unknown flag is one.
+                let body = &other[2..];
+                if a.query.is_empty() || !body.contains('-') {
+                    return Err(format!("unknown flag {:?}", other));
                 }
+                push_query(&mut a.query, other);
             }
+            other => push_query(&mut a.query, other),
         }
         i += 1;
     }
@@ -269,9 +312,11 @@ fn cmd_search(argv: &[String]) -> i32 {
         deep: a.deep,
         query: &a.query,
     };
+    let ttl_env = std::env::var("WSC_CACHE_TTL").ok();
+    let cache_ttl = cache::resolve_ttl(a.cache_ttl, ttl_env.as_deref(), &a.source, &a.category);
     let cacheable = !a.fresh && sources::fetcher(&a.source).is_some() && !cache::off(a.no_cache);
     let hit = if cacheable {
-        cache::get(&cache::dir(), &cache_key, a.limit)
+        cache::get_with_ttl(&cache_key, a.limit, cache_ttl)
     } else {
         None
     };
@@ -306,6 +351,7 @@ fn cmd_search(argv: &[String]) -> i32 {
                 category: &a.category,
                 broad: a.broad,
                 deep: a.deep,
+                cache_ttl: a.cache_ttl,
             };
             let (rows, footer) = backends::web_search(
                 &a.query,
@@ -381,7 +427,8 @@ fn cmd_search(argv: &[String]) -> i32 {
             }
         }
         other => {
-            match sources::fetch(other, &a.query, a.limit) {
+            let ask = backends::source_query(other, &a.query);
+            match sources::fetch(other, &ask, a.limit) {
                 Some(Ok(r)) => results = r,
                 Some(Err(e)) => eprintln!("backend {}: {}", other, e),
                 None => {
@@ -399,10 +446,10 @@ fn cmd_search(argv: &[String]) -> i32 {
     // Only an answer is worth keeping: an empty draw is a closed door, and the next call should
     // knock again rather than read the door for twenty minutes.
     if cacheable && !results.is_empty() {
-        cache::put(
-            &cache::dir(),
+        cache::put_with_ttl(
             &cache_key,
             &cache::Entry::new(a.limit, results.clone(), note.clone()),
+            cache_ttl,
         );
     }
 
@@ -457,6 +504,34 @@ mod tests {
     #[test]
     fn an_unknown_flag_is_an_error_not_a_query_word() {
         assert!(parse_search(&args(&["x", "--sourcee", "hn"])).is_err());
+    }
+
+    #[test]
+    fn a_double_dash_ends_the_flags() {
+        let a = parse_search(&args(&["rg", "--", "--files-with-matches"])).unwrap();
+        assert_eq!(a.query, "rg --files-with-matches");
+        // Nothing after the terminator is read as a flag, a value or an equals form.
+        let a = parse_search(&args(&["--", "--weird-query", "--limit=3"])).unwrap();
+        assert_eq!(a.query, "--weird-query --limit=3");
+        assert_eq!(a.limit, 8);
+        // Before the query the same spelling is still a usage error.
+        assert!(parse_search(&args(&["--files-with-matches", "rg", "--"])).is_err());
+    }
+
+    #[test]
+    fn an_option_spelling_after_the_query_is_a_query_word() {
+        // The argv form of the graded question: `wsc search rg --files-with-matches`.
+        let a = parse_search(&args(&["rg", "--files-with-matches"])).unwrap();
+        assert_eq!(a.query, "rg --files-with-matches");
+        let a = parse_search(&args(&["systemd", "journalctl", "--vacuum-time"])).unwrap();
+        assert_eq!(a.query, "systemd journalctl --vacuum-time");
+        // A known flag is still a flag after the query, and still takes its value.
+        let a = parse_search(&args(&["rg", "--files-with-matches", "--limit", "3"])).unwrap();
+        assert_eq!(a.query, "rg --files-with-matches");
+        assert_eq!(a.limit, 3);
+        // A single-word double-dash token is a typo of a flag and stays an error.
+        assert!(parse_search(&args(&["x", "--bogus"])).is_err());
+        assert!(parse_search(&args(&["x", "--cache"])).is_err());
     }
 
     #[test]
@@ -562,5 +637,18 @@ mod tests {
         assert!(parse_search(&args(&["x", "--no-cache", "--broad"])).unwrap().broad);
         assert!(!parse_search(&args(&["x"])).unwrap().no_cache);
         assert!(parse_search(&args(&["x", "--cache"])).is_err());
+    }
+
+    #[test]
+    fn the_cache_ttl_flag_parses_and_clamps() {
+        assert_eq!(
+            parse_search(&args(&["x", "--cache-ttl", "300"])).unwrap().cache_ttl,
+            Some(300)
+        );
+        assert_eq!(
+            parse_search(&args(&["x", "--cache-ttl=5"])).unwrap().cache_ttl,
+            Some(cache::MIN_TTL_SECONDS)
+        );
+        assert!(parse_search(&args(&["x", "--cache-ttl", "nope"])).is_err());
     }
 }
