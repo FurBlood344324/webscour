@@ -150,10 +150,12 @@ def run_raw_searxng(query: str, limit: int) -> tuple[list[dict[str, Any]], float
         return [], (time.monotonic() - t0) * 1000.0, str(exc)
 
 
-def run_wsc(query: str, limit: int, deep: bool = False) -> tuple[list[dict[str, Any]], float, str]:
+def run_wsc(query: str, limit: int, deep: bool = False, verify: bool = False) -> tuple[list[dict[str, Any]], float, str]:
     cmd = ["wsc", "search", query, "--limit", str(limit), "--no-cache", "--json"]
     if deep:
         cmd.append("--deep")
+    if verify:
+        cmd.append("--verify")
     t0 = time.monotonic()
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -169,7 +171,7 @@ def run_wsc(query: str, limit: int, deep: bool = False) -> tuple[list[dict[str, 
                 "url": str(item.get("url") or ""),
                 "snippet": str(item.get("snippet") or ""),
                 "engines": list(item.get("engines") or []),
-                "content": "",
+                "content": str(item.get("passage") or ""),
             })
         return rows, dt, err
     except Exception as exc:
@@ -379,7 +381,7 @@ def compare_files(path_a: Path, path_b: Path) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Zero-credit public retrieval benchmark runner for webscour.")
     ap.add_argument("--split", help="Path to split JSONL file")
-    ap.add_argument("--backend", choices=["raw-searxng", "wsc", "wsc-deep", "wsc-read3"], default="wsc")
+    ap.add_argument("--backend", choices=["raw-searxng", "wsc", "wsc-deep", "wsc-verify", "wsc-read3"], default="wsc")
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--max-items", type=int, default=0, help="0 = run all items in split")
     ap.add_argument("--pace", type=float, default=1.1, help="Seconds between queries")
@@ -433,6 +435,8 @@ def main() -> int:
             rows, dt_ms, err = run_wsc(q, args.limit, deep=False)
         elif args.backend == "wsc-deep":
             rows, dt_ms, err = run_wsc(q, args.limit, deep=True)
+        elif args.backend == "wsc-verify":
+            rows, dt_ms, err = run_wsc(q, args.limit, verify=True)
         else:
             rows, dt_ms, err = run_wsc_read(q, args.limit, read_n=3, max_chars=3000)
 

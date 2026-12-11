@@ -35,13 +35,16 @@ DuckDuckGo and Bing scrapers, and carries one free API for each kind of question
 paper, a repository, a story, a feed. It is one binary, four crates deep, keyless, and it prints
 text sized for a terminal instead of raw HTML.
 
-## Benchmarks (`0.6.0`, cold `--no-cache`, `$0.00 / 1k`)
+## Benchmarks (cold `--no-cache`, `$0.00 / 1k`)
 
 Reproducible, LLM-free retrieval evals on frozen blind held-out splits (`seed = 20261209`,
 `--limit 10`, `--pace 1.1`, single residential IP over local SearXNG `41017942`). Full tables,
 scripts, SHA-256 split manifests, and published commercial API context (including Firecrawl Cloud,
 Brave, Exa, Tavily, and Perplexity) live in [`benchmarks/README.md`](benchmarks/README.md) and on
 the [interactive site](https://furblood344324.github.io/webscour/#benchmarks).
+
+The held-out table below is the `0.6.0` cold baseline, kept exactly as published. The `0.7.0`
+measured deltas follow it and use the protocols named in each table.
 
 <p align="center">
   <picture>
@@ -70,6 +73,34 @@ scores `83.0% AR@1` / `95.0% AR@5` at `$5.00 / 1k`, and Exa fast scores `97.3% A
 at `$7.00 / 1k`. `wsc 0.6.0` reaches `92.0% AR@10` under stricter exact-substring matching with no
 LLM synthesizer and `$0.00` API spend.
 
+### `0.7.0` Measured Deltas
+
+Measured on 2026-12-11 inside one change window, with no held-out inspection. The `0.6.0` cold
+held-out table above remains the released baseline; the full 300-query cold held-out sweep for
+`0.7.0` will be appended after the residential IP cooldown, and no `0.7.0` held-out number is
+claimed before that run exists.
+
+| Internal suite (cold `--no-cache`) | n | `0.6.0` | `0.7.0` | Delta |
+|---|---:|---:|---:|---:|
+| v1, 3-5 word tech/docs, `Hit@3` | 40 | 80.0% | **82.5%** | `+2.5pp` |
+| v2, TR/comparison/research/debugging, `Hit@3` | 30 | 76.7% | **80.0%** | `+3.3pp` |
+| v2, `Rank@1` | 30 | 56.7% | **60.0%** | `+3.3pp` |
+| `rg --files-with-matches` | 1 | 40.02 s, MISS | **1.55 s, Rank 1** | |
+
+| Same-window A/B, `SimpleQA Verified` dev | `0.6.0` plain | `0.7.0` plain | Delta |
+|---|---:|---:|---:|
+| `URL@1` (n=30) | 33.3% | **43.3%** | `+10.0pp` |
+| `URL Recall@10` (n=30) | 39.2% | **41.7%** | `+2.5pp` |
+
+| Zero-noise paired A/B, identical cached search rows | `0.7.0` plain | `0.7.0 --verify` | Delta |
+|---|---:|---:|---:|
+| `AR@1` (n=30) | 26.7% | **36.7%** | `+10.0pp` |
+| `AR@5` (n=30) | 50.0% | **60.0%** | `+10.0pp` |
+| `AR@10` (n=30) | 63.3% | **66.7%** | `+3.3pp` |
+| `URL@1` (n=30) | 63.3% | **66.7%** | `+3.3pp` |
+| Median overhead | | **550 ms** | |
+| Cost / 1k | **$0.00** | **$0.00** | |
+
 ## Install
 
 ```bash
@@ -90,7 +121,7 @@ document converter, no package manager.
 
 ```bash
 wsc --version
-wsc --self-test        # 72 offline checks, compiled into the binary
+wsc --self-test        # 78 offline checks, compiled into the binary
 ```
 
 `--self-test` parses the bundled fixtures with the same code the live path uses, so a built binary
@@ -99,7 +130,8 @@ proves itself without a network call.
 ## Usage
 
 ```
-wsc search "<query>" [--source SRC] [--limit N] [--category C] [--broad] [--deep] [--no-cache]
+wsc search "<query>" [--source SRC] [--limit N] [--category C] [--broad] [--deep]
+                     [--verify [--verify-top N]] [--cache-ttl SECS] [--no-cache]
                      [--fresh [--since D]] [--json]
 ```
 
@@ -117,6 +149,15 @@ Each row names the engines that produced it, so a result from one weak upstream 
 `--limit` clamps to 1..30, default 8. `--json` prints the same rows as objects, `indent=1`, keys in
 insertion order.
 
+`--verify` is a second stage over the same rows: it fetches the top 3 pages in parallel (1..=5
+with `--verify-top N`), 512 KB and 4 s each, and adds a `passage` field of up to two
+non-overlapping 280-character quotations, capped at 620 characters, when a page yields better
+evidence than the search snippet. The key is absent when the flag is off, an existing snippet is
+never overwritten by a weaker passage, and a page behind a 403, 429 or timeout leaves its row
+exactly as it was. `--cache-ttl SECS` (or `WSC_CACHE_TTL`) overrides the category cache lifetime,
+clamped to 30 s..30 d. `--` ends flag parsing, so a flag-shaped token after the query is kept as
+query text.
+
 `--fresh` restricts the answer to the freshness rows (Google News, BBC, SearXNG news), sorted by
 publication date; it is its own source set, so `--source` beside it is a usage error. `--since
 YYYY-MM-DD` is a floor for `--fresh`.
@@ -131,7 +172,7 @@ answer: stderr carries failures only, and a non-zero exit is a real failure, nev
 
 | `--source` | Service | Notes |
 |---|---|---|
-| `web` (default) | local SearXNG (+ narrow intent source), then Mwmbl, Purili, DDG lite/html, Bing | each row tagged `[yahoo,naver web]`; relaxed retry on flag queries; `--broad` fuses GitHub + 1 source; `--deep` fuses 2-3 query angles by reciprocal rank; thin answers merge fallbacks |
+| `web` (default) | local SearXNG (+ narrow intent source), then Mwmbl, Purili, DDG lite/html, Bing | each row tagged `[yahoo,naver web]`; relaxed retry on flag queries; parallel `man` lane fused by reciprocal rank on CLI-shaped queries; `--broad` fuses GitHub + 1 source; `--deep` fuses 2-3 query angles by reciprocal rank; thin answers merge fallbacks |
 | `research` | parallel fusion: `arxiv`, `openalex`, `crossref`, `github` repos | zero-credit paper + code search; collapses arXiv versions and DOIs with merged provenance |
 | `code` | parallel fusion: `github` repos, `so`, `hn` | zero-credit developer bundle; fails open per source |
 | `github` | api.github.com repositories and issues | unauthenticated, 10 requests/min, remaining budget printed |
@@ -142,7 +183,8 @@ answer: stderr carries failures only, and a non-zero exit is a real failure, nev
 | `rss:<feed-url>` | any RSS or Atom feed | title, link, date |
 | `mdn`, `archwiki`, `hf` | specialist docs & model indexes | MDN Web Docs, ArchWiki MediaWiki search, HuggingFace Hub models |
 | `man`, `rfc` | Linux manpages and internet standards | Mankier manpage index (`name(section)`), IETF Datatracker RFC title and abstract |
-| `wikipedia` | the MediaWiki API | plain text extract |
+| `wikipedia` | the MediaWiki API | plain text extract; asked in parallel for narrow factual natural questions |
+| `wikidata` | Wikimedia `wbsearchentities` | entity lookup for `who is` and `what is`; question scaffolding removed first, item URLs normalized to HTTPS |
 | `openalex`, `crossref`, `arxiv-api`, `europepmc`, `pubmed` | scholarly metadata | title, DOI or id, abstract |
 | `pypi`, `npm`, `crates` | package registries | name, version, summary |
 | `devto` | dev.to | tags, reactions |
@@ -153,16 +195,16 @@ A source is a parser and one request in the same place. `--category` (`general`,
 `news`, `images`, `files`, `social`) means `--source web` only, because a scraper cannot be asked
 for a category. `--broad` widens `--source web` with GitHub repositories plus one specialist or HN
 source in parallel; `--deep` asks the same question from two or three angles and fuses the draws
-by reciprocal rank. `--no-cache` (or `WSC_NO_CACHE=1`) bypasses the 20-minute hashed local answer
-cache.
+by reciprocal rank. `--no-cache` (or `WSC_NO_CACHE=1`) bypasses the category-lifetime hashed local
+answer cache (news 5 minutes, web 20 minutes, stable docs 1 day, manuals and RFCs 7 days).
 
 ## Privacy
 
 Only the query leaves the machine, to whichever engine or API answers it. No key, no account, no
 cookie, no telemetry, no log file: the tool writes only its one-second pacing stamp in
-`$XDG_CACHE_HOME/web/last-live` and 20-minute FNV-1a hashed cache files (no raw query text in
-filenames or JSON bodies) in `$XDG_CACHE_HOME/web/cache/`. `--no-cache` or `WSC_NO_CACHE=1` skips
-the cache completely.
+`$XDG_CACHE_HOME/web/last-live` and category-lifetime FNV-1a hashed cache files (news 5 minutes,
+web 20 minutes, docs 1 day, man/rfc 7 days; no raw query text in filenames or JSON bodies) in
+`$XDG_CACHE_HOME/web/cache/`. `--no-cache` or `WSC_NO_CACHE=1` skips the cache completely.
 
 This is not anonymity. Your IP talks to whichever upstream engines are enabled; a local proxy does
 not change that. Send generic technical terms and keep private context out of a query.
@@ -206,9 +248,9 @@ human calls the same way, so no server has to be running for it to work. The pag
 
 ```bash
 cd rust
-cargo test --release              # 215 tests: pure parsers, ranking, fusion plus fixtures, offline
+cargo test --release              # 266 tests: pure parsers, ranking, fusion plus fixtures, offline
 cargo clippy --release --all-targets -- -D warnings
-./target/release/wsc --self-test  # 72 checks, compiled in
+./target/release/wsc --self-test  # 78 checks, compiled in
 ```
 
 The eval is a release-time measurement, not a gate: 40 labelled queries (v1) + 30 labelled queries

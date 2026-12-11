@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.7.0 - 2026-12-11
+
+Verified passages, a category-lifetime answer cache, CLI-shaped query routing, natural-question answer-shape scoring, and a Wikidata entity source, over the same four direct dependencies and output contract.
+
+### Added
+
+- `--verify` and `--verify-top N` (`1..=5`, default `3`): after the answer, the top pages are fetched in parallel by pure-Rust code (`ureq` + `scraper`), with a 512 KB read cap, a 4 s per-page timeout, a loopback/private-IP SSRF guard and `max_redirects(0)`. A verified row gains a dedicated optional `passage` field: up to two non-overlapping 280-character MMR passages, capped at 620 characters in JSON and printed as a `> ` line on the text path. A passage never overwrites a substantive search snippet, and the field is omitted entirely when `--verify` is off. Title-aware predicate weighting, Wikipedia/article chrome stripping and positive-evidence rank-1 protection keep an unrelated page from displacing a row that already answers.
+- `--cache-ttl SECS` and `WSC_CACHE_TTL` overrides for the answer cache, clamped to `30 s..30 d` in both directions.
+- Category-lifetime cache table: `news`, `googlenews` and `bbc` live 5 minutes (300 s); `web` lives 20 minutes (1200 s); stable docs, wiki, arXiv, packages and scholarly sources live 1 day (86400 s); `man`, `rfc`, `archwiki` and `mdn` live 7 days (604800 s).
+- `--source wikidata`, the 20th keyless API source: Wikimedia `wbsearchentities` resolves a name to its entity with the question scaffolding removed first, and item URLs are normalized to HTTPS.
+- Narrow factual `wikipedia` auto-parallel intent: only on non-CLI natural questions that carry factual markers, and only behind the existing four specialists (`arxiv`, `mdn`, `archwiki`, `rfc`) in the intent table, so a Wikipedia extract is asked for beside SearXNG instead of after it.
+- Natural-question IR: `answer_shape_bonus` (`0..=3`, applied to natural questions only: temporal, monetary and count shapes plus a Unicode proper-noun title match), a crossword/wordplay URL echo penalty, and a deterministic auto two-angle RRF for natural questions of 26 words or more or with two clauses (abbreviation and colon safe).
+- `benchmarks/run_public_bench.py` gains a `wsc-verify` backend that passes `--verify`, and reads a row's `passage` into the record's `content` field.
+
+### Changed
+
+- CLI-shaped query handling uses `TokenClass` plus `cli_shape`, so short command tokens (`rg`, `df`, `du`, `ssh`) survive on flag-shaped queries; the `man` lane runs in parallel and is fused by RRF, slow scraper fallbacks are skipped when `man` hits, and multi-word `--flag` text after the query is accepted as query text.
+- `--` now ends flag parsing: `wsc search rg -- --files-with-matches` keeps the flag-shaped token, while the same spelling before the query remains a usage error.
+- The answer cache moves to `KEY_EPOCH = "2"`, so rows produced by an older ranking or parsing shape are never served by a new binary.
+- Wikimedia and archive requests send the honest tool user agent `webscour/0.7 (+https://github.com/FurBlood344324/webscour)` instead of the browser-shaped one, which avoids the archive's and Wikimedia's 429 responses.
+
+### Fixed
+
+- Removed the `eval = relaxed` raw-draw filtering bug that could drop a fallback row after the relaxed query rewrite.
+- Fixed `named_draw("so")` so the Stack Overflow draw is named and fused like the other bundle sources.
+- A backwards clock no longer keeps or drops a cache entry on the wrong side of its lifetime; the bounded 512-entry sweep (sampled on roughly 1 in 64 writes, with a 30 s mtime safety guard) collects dead files without a directory walk on the read path.
+
+### Measured
+
+- Internal short-query suites (cold `--no-cache`, 2026-12-11): v1 (`n=40`, 3-5 word tech/docs) `Hit@3` `80.0% -> 82.5%` (`+2.5pp`); v2 (`n=30`, Turkish/comparison/research/debugging) `Hit@3` `76.7% -> 80.0%` (`+3.3pp`) and `Rank@1` `56.7% -> 60.0%` (`+3.3pp`); `rg --files-with-matches` latency `40.02 s MISS -> 1.55 s Rank 1`.
+- Same-window A/B on `SimpleQA Verified` `dev` (`n=30`, `0.6.0` vs `0.7.0` plain): `URL@1` `+10.0pp` (`33.3% -> 43.3%`), `URL Recall@10` `+2.5pp` (`39.2% -> 41.7%`).
+- Zero-noise paired A/B on `SimpleQA Verified` `dev` (`n=30`, `0.7.0` plain vs `0.7.0 --verify`, identical cached search rows): `AR@1` `+10.0pp` (`26.7% -> 36.7%`), `AR@5` `+10.0pp` (`50.0% -> 60.0%`), `AR@10` `+3.3pp` (`63.3% -> 66.7%`), `URL@1` `+3.3pp` (`63.3% -> 66.7%`), median overhead `550 ms`, `$0.00 / 1k`.
+- The cold blind held-out tables published for `0.6.0` remain the released baseline. A full 300-query cold held-out sweep for `0.7.0` is not claimed here; it will be appended after the residential IP cooldown.
+- Offline suite: `266` Cargo tests (`214` lib + `16` bin + `36` integration/fixtures), `78` compiled-in `--self-test` checks (`pass=78 fail=0`), clippy clean (`-D warnings`), 4 direct dependencies unchanged, MSRV `1.75`.
+
 ## 0.6.0 - 2026-12-10
 
 General natural-language IR ranking (`QuestionBand::Short | Medium | Long`), Latin diacritic folding, SERP-echo demotion, blind public retrieval benchmarks, benchmark chart generator, and the GitHub Pages documentation site, over the same four direct dependencies and output contract.

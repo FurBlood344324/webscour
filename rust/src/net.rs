@@ -14,7 +14,7 @@ pub const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML,
 
 /// web.archive.org answers 429 to a browser-shaped UA and 200 to an honest one. Measured, so it
 /// gets its own string rather than a general apology.
-pub const ARCHIVE_UA: &str = "webscour/0.1 (+https://github.com/FurBlood344324/webscour)";
+pub const ARCHIVE_UA: &str = "webscour/0.7 (+https://github.com/FurBlood344324/webscour)";
 
 /// Read cap: a PDF is not a search result, and a hostile body must not become memory.
 pub const MAX_BYTES: u64 = 6_000_000;
