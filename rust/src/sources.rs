@@ -258,7 +258,7 @@ const ENTITY_PREFIXES: [&str; 11] = [
 /// nothing but scaffolding is left, because an empty search parameter is a request spent on
 /// nothing.
 pub fn clean_entity_query(query: &str) -> String {
-    let base = collapse(query.trim_end_matches('?'));
+    let base = collapse(query.trim().trim_end_matches('?'));
     let mut rest = base.clone();
     loop {
         // `to_ascii_lowercase` maps one byte to one byte, so an offset in the lowercased copy is
