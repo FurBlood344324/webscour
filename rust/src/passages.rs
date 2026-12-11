@@ -237,6 +237,96 @@ fn matched_terms(terms: &[String], folded: &str) -> usize {
     terms.iter().filter(|t| term_hit(folded, t)).count()
 }
 
+/// The answer shape a question asks for: a date, a price, a count.
+///
+/// Read once per query and reused for every window, because `asks_*` splits the question into
+/// words and the window loop asks about hundreds of them.
+#[derive(Clone, Copy)]
+struct Shape {
+    time: bool,
+    money: bool,
+    count: bool,
+}
+
+impl Shape {
+    fn of(query: &str) -> Shape {
+        Shape {
+            time: asks_time(query),
+            money: asks_money(query),
+            count: asks_count(query),
+        }
+    }
+
+    /// The shape of a question that asks for none of the three, for a profile built on the
+    /// scoring path, which never reads the ASCII spelling.
+    fn none() -> Shape {
+        Shape {
+            time: false,
+            money: false,
+            count: false,
+        }
+    }
+
+    /// The bonus this shape earns from a folded passage.
+    fn bonus(self, folded_passage: &str) -> i32 {
+        let mut bonus = 0;
+        if self.time && has_year(folded_passage) {
+            bonus += 1;
+        }
+        if self.money && has_money(folded_passage) {
+            bonus += 1;
+        }
+        if self.count && folded_passage.chars().any(|c| c.is_ascii_digit()) {
+            bonus += 1;
+        }
+        bonus
+    }
+}
+
+/// Everything a query contributes to scoring, derived once per call.
+///
+/// The window loop over one page visits up to [`MAX_WINDOWS`] windows, and every one of them used
+/// to re-derive the query's terms and re-ask what shape of answer the question wants. The two
+/// spellings are both kept because the callers read different ones: [`score_passage`] compares
+/// against the folded query, while [`best_passage_for_title`] has always read the ASCII-lowercased
+/// question for its shape bonus, and the two differ on a query written with a diacritic.
+struct QueryProfile {
+    terms: Vec<String>,
+    shape_folded: Shape,
+    shape_ascii: Shape,
+}
+
+impl QueryProfile {
+    fn new(query: &str) -> QueryProfile {
+        QueryProfile {
+            terms: folded_terms(query),
+            shape_folded: Shape::of(&util::fold_latin_diacritics(query)),
+            shape_ascii: Shape::none(),
+        }
+    }
+
+    /// The profile the window loop needs: it also reads the ASCII-lowercased question, so that
+    /// reading happens once per page instead of once per window.
+    fn for_windows(query: &str) -> QueryProfile {
+        let mut profile = QueryProfile::new(query);
+        profile.shape_ascii = Shape::of(&query.to_ascii_lowercase());
+        profile
+    }
+
+    /// [`score_passage`] against text already folded by the caller.
+    fn score_folded(&self, folded: &str) -> i32 {
+        if self.terms.is_empty() || folded.trim().is_empty() {
+            return 0;
+        }
+        let hits = matched_terms(&self.terms, folded);
+        let mut score = (hits as i32) * 2;
+        if hits >= 2 {
+            score += 2;
+        }
+        score + self.shape_folded.bonus(folded)
+    }
+}
+
 /// How well a passage answers the query, in points.
 ///
 /// Each distinct matched term is 2 points, two or more of them in one window are another 2 (a
@@ -245,33 +335,10 @@ fn matched_terms(terms: &[String], folded: &str) -> usize {
 /// count and the passage carries the shape of that answer. Zero means the window says nothing
 /// about the query.
 pub fn score_passage(query: &str, passage: &str) -> i32 {
-    let terms = folded_terms(query);
-    if terms.is_empty() || passage.trim().is_empty() {
+    if passage.trim().is_empty() {
         return 0;
     }
-    let folded = util::fold_latin_diacritics(passage);
-    let hits = matched_terms(&terms, &folded);
-    let mut score = (hits as i32) * 2;
-    if hits >= 2 {
-        score += 2;
-    }
-    score + answer_shape_bonus(query, &folded)
-}
-
-/// The shape of the answer the question asked for, when the passage carries it.
-fn answer_shape_bonus(query: &str, folded_passage: &str) -> i32 {
-    let q = util::fold_latin_diacritics(query);
-    let mut bonus = 0;
-    if asks_time(&q) && has_year(folded_passage) {
-        bonus += 1;
-    }
-    if asks_money(&q) && has_money(folded_passage) {
-        bonus += 1;
-    }
-    if asks_count(&q) && folded_passage.chars().any(|c| c.is_ascii_digit()) {
-        bonus += 1;
-    }
-    bonus
+    QueryProfile::new(query).score_folded(&util::fold_latin_diacritics(passage))
 }
 
 fn query_words(query: &str) -> Vec<String> {
@@ -328,11 +395,22 @@ fn best_passage_for_title(
     page_text: &str,
     current_snippet: &str,
 ) -> Option<(String, i32)> {
-    let current = score_passage(query, current_snippet);
+    best_passage_with(&QueryProfile::for_windows(query), title, page_text, current_snippet)
+}
+
+/// [`best_passage_for_title`] against a profile the caller already derived: the window loop folds
+/// each window once and scores the folded text, instead of folding it again and re-reading the
+/// query for every candidate.
+fn best_passage_with(
+    profile: &QueryProfile,
+    title: &str,
+    page_text: &str,
+    current_snippet: &str,
+) -> Option<(String, i32)> {
     let cur_norm = util::fold_latin_diacritics(current_snippet);
+    let current = profile.score_folded(&cur_norm);
     let title_norm = util::fold_latin_diacritics(title);
-    let q_low = query.to_ascii_lowercase();
-    let terms = folded_terms(query);
+    let terms = &profile.terms;
     let has_title = !title_norm.trim().is_empty();
 
     struct Cand {
@@ -356,13 +434,13 @@ fn best_passage_for_title(
                 continue;
             }
         }
-        let base = score_passage(query, &window);
+        let base = profile.score_folded(&win_norm);
         if base < 2 {
             continue;
         }
         let mut rank_val = 0i32;
         let mut hits = Vec::with_capacity(terms.len());
-        for t in &terms {
+        for t in terms {
             let h = term_hit(&win_norm, t);
             hits.push(h);
             if h {
@@ -373,9 +451,10 @@ fn best_passage_for_title(
                 }
             }
         }
-        let shape_pts = if (asks_time(&q_low) && has_year(&win_norm))
-            || (asks_money(&q_low) && has_money(&win_norm))
-            || (asks_count(&q_low) && win_norm.chars().any(|c| c.is_ascii_digit()))
+        let shape = profile.shape_ascii;
+        let shape_pts = if (shape.time && has_year(&win_norm))
+            || (shape.money && has_money(&win_norm))
+            || (shape.count && win_norm.chars().any(|c| c.is_ascii_digit()))
         {
             4
         } else {
@@ -453,17 +532,22 @@ fn best_passage_for_title(
 /// A page has to carry two of the question's terms (or the whole question, when it is one term)
 /// before it counts at all. One word of a three-word question is a coincidence that every page on
 /// the topic has, so a page holding it earns nothing and cannot displace a row above it.
-fn passage_evidence_gain(query: &str, page_text: &str, snippet: &str, delta: i32) -> i32 {
-    let terms = folded_terms(query);
+fn passage_evidence_gain(
+    profile: &QueryProfile,
+    page_text: &str,
+    snippet: &str,
+    delta: i32,
+) -> i32 {
+    let terms = &profile.terms;
     if terms.is_empty() {
         return 0;
     }
-    let page_hits = matched_terms(&terms, &util::fold_latin_diacritics(page_text)) as i32;
+    let page_hits = matched_terms(terms, &util::fold_latin_diacritics(page_text)) as i32;
     let needed = if terms.len() > 1 { 2 } else { 1 };
     if page_hits < needed {
         return 0;
     }
-    let snippet_hits = matched_terms(&terms, &util::fold_latin_diacritics(snippet)) as i32;
+    let snippet_hits = matched_terms(terms, &util::fold_latin_diacritics(snippet)) as i32;
     page_hits * 3 + snippet_hits * 2 + delta.max(0) / 2
 }
 
@@ -487,6 +571,7 @@ pub fn rerank_with_passages(
     if rows.is_empty() || fetched.is_empty() {
         return rows;
     }
+    let profile = QueryProfile::for_windows(query);
     let mut gains: Vec<(usize, i32)> = Vec::new();
     for (idx, page_text) in fetched {
         let idx = *idx;
@@ -496,11 +581,18 @@ pub fn rerank_with_passages(
         {
             continue;
         }
-        let current = score_passage(query, &rows[idx].snippet);
+        let current = if rows[idx].snippet.trim().is_empty() {
+            0
+        } else {
+            profile.score_folded(&util::fold_latin_diacritics(&rows[idx].snippet))
+        };
         let mut delta = 0;
-        if let Some((text, score)) =
-            best_passage_for_title(query, &rows[idx].title, page_text, &rows[idx].snippet)
-        {
+        if let Some((text, score)) = best_passage_with(
+            &profile,
+            &rows[idx].title,
+            page_text,
+            &rows[idx].snippet,
+        ) {
             delta = (score - current).max(0);
             rows[idx].passage = Some(text.clone());
             if rows[idx].snippet.trim().chars().count() < 40 {
@@ -508,7 +600,7 @@ pub fn rerank_with_passages(
             }
         }
         let evidence_text = rows[idx].passage.as_deref().unwrap_or(&rows[idx].snippet);
-        let gain = passage_evidence_gain(query, page_text, evidence_text, delta);
+        let gain = passage_evidence_gain(&profile, page_text, evidence_text, delta);
         gains.push((idx, gain));
     }
     if gains.is_empty() {
