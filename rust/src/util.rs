@@ -82,7 +82,116 @@ pub fn blocked(page: &str) -> bool {
     BLOCK_MARKS.iter().any(|m| page.contains(m))
 }
 
+/// How one whitespace token of a query reads: a CLI flag, a signed number, or a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenClass {
+    Flag,
+    NumericLiteral,
+    Word,
+}
+
+/// A token is a flag when it starts with `-`, is not a bare `-`/`--`, and is not a signed
+/// number.
+///
+/// There is no vowel rule, no length rule and no lexicon behind this: `-euo`, `-sSfL` and `-rf`
+/// are flags, `2003-2023` and `1.5L` never enter the branch at all, and `low-rank` is a word
+/// because the hyphen is inside it rather than in front of it. A cluster is one flag, never a
+/// row of single letters: splitting it is measured worse than leaving it, so nothing here does.
+pub fn classify_token(tok: &str) -> TokenClass {
+    if tok.len() > 1 && tok.starts_with('-') {
+        let body = &tok[1..];
+        if body.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            TokenClass::NumericLiteral
+        } else if tok.chars().all(|c| c == '-') {
+            TokenClass::Word
+        } else {
+            TokenClass::Flag
+        }
+    } else {
+        TokenClass::Word
+    }
+}
+
+/// The CLI shape of a query: the flags it spells, the question that is left when they are
+/// removed, and the command those flags most likely belong to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliShape {
+    /// The query exactly as it was written.
+    pub raw: String,
+    /// The query with every flag token dropped, its remaining words joined by one space. The
+    /// hyphens inside a word are not touched: `low-rank` stays whole, and no cluster is split.
+    pub sanitized: String,
+    /// Up to two alphabetic command candidates: the word in front of the first flag, then the
+    /// query's first word, deduplicated in that order and capped at two so the manual lane stays
+    /// two requests.
+    pub commands: Vec<String>,
+    /// Every flag token, in the order it was written.
+    pub flags: Vec<String>,
+}
+
+/// The CLI shape of a query, or `None` when it names no flag at all.
+///
+/// This is the one predicate the flag-aware rules hang from: a query with no flag token is
+/// searched, filtered and ranked exactly as it always was.
+pub fn cli_shape(query: &str) -> Option<CliShape> {
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    let first_flag = tokens
+        .iter()
+        .position(|tok| classify_token(tok) == TokenClass::Flag)?;
+    let flags: Vec<String> = tokens
+        .iter()
+        .filter(|tok| classify_token(tok) == TokenClass::Flag)
+        .map(|tok| tok.to_string())
+        .collect();
+    let sanitized = tokens
+        .iter()
+        .filter(|tok| classify_token(tok) != TokenClass::Flag)
+        .copied()
+        .collect::<Vec<&str>>()
+        .join(" ");
+    let mut commands: Vec<String> = Vec::new();
+    let mut add = |word: &str| {
+        if word.is_empty() || !word.chars().all(char::is_alphabetic) {
+            return;
+        }
+        let lower = word.to_ascii_lowercase();
+        if !commands.iter().any(|c| c == &lower) {
+            commands.push(lower);
+        }
+    };
+    // The word the flag hangs off: `journalctl` in `systemd journalctl --vacuum-time`, which is
+    // the command the question is really about.
+    if first_flag > 0 {
+        let before = tokens[first_flag - 1];
+        if classify_token(before) == TokenClass::Word {
+            add(before);
+        }
+    }
+    // Then the query's first word: `bash`, `rg`, `curl`. On a one-command query it is the same
+    // word as above, which is why the list is deduplicated.
+    if let Some(first) = tokens
+        .iter()
+        .copied()
+        .find(|tok| classify_token(tok) == TokenClass::Word)
+    {
+        add(first);
+    }
+    commands.truncate(2);
+    Some(CliShape {
+        raw: query.to_string(),
+        sanitized,
+        commands,
+        flags,
+    })
+}
+
 /// The query's terms: runs of four or more characters from `[0-9a-zA-Z_+-]`, lowercased.
+///
+/// The leading hyphens of a run are not part of its term: `--files-with-matches` is the term
+/// `files-with-matches`, because that is the spelling the page that answers the question carries.
+/// A flag-shaped query also contributes the command it names and the stem of each flag, so `rg`,
+/// `df`, `du`, `git` and `ssh` are not dropped by the four-character floor; on a query with no
+/// flag token the term set is exactly what it always was.
 pub fn terms(query: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -90,16 +199,41 @@ pub fn terms(query: &str) -> Vec<String> {
         if ch.is_ascii_alphanumeric() || ch == '_' || ch == '+' || ch == '-' {
             cur.push(ch.to_ascii_lowercase());
         } else {
-            if cur.chars().count() >= 4 {
-                out.push(cur.clone());
-            }
+            push_run(&mut out, &cur);
             cur.clear();
         }
     }
-    if cur.chars().count() >= 4 {
-        out.push(cur);
+    push_run(&mut out, &cur);
+    let Some(shape) = cli_shape(query) else {
+        return out;
+    };
+    for command in &shape.commands {
+        push_short(&mut out, command);
+    }
+    for flag in &shape.flags {
+        push_short(&mut out, flag.trim_start_matches('-'));
     }
     out
+}
+
+/// One scan run as a term, once the leading hyphens of a flag are gone: four characters and up.
+///
+/// A run that carries no flag is pushed exactly as it was scanned, repeats included, so a query
+/// with no flag token still produces the term list it always produced.
+fn push_run(out: &mut Vec<String>, run: &str) {
+    let bare = run.trim_start_matches('-');
+    if bare.chars().count() >= 4 {
+        out.push(bare.to_string());
+    }
+}
+
+/// A command word or a flag stem as a term, once, down to two characters: the whole point is
+/// that `rg` and `df` survive the four-character floor on a flag-shaped query.
+fn push_short(out: &mut Vec<String>, word: &str) {
+    let lower = word.to_ascii_lowercase();
+    if lower.chars().count() >= 2 && !out.iter().any(|t| t == &lower) {
+        out.push(lower);
+    }
 }
 
 /// A query's words of three or more letters/digits, used by the BBC feed filter.
@@ -562,8 +696,9 @@ pub fn comparison_intent(query: &str) -> bool {
         .any(|w| COMPARISON_MARKS.contains(&w.as_str()))
 }
 
-/// The host of a url: scheme dropped, userinfo dropped, port dropped. Empty without `://`.
-fn host_of(url: &str) -> String {
+/// The host of a url: scheme dropped, userinfo dropped, port dropped, lowercased. Empty without
+/// `://`.
+pub fn host_of(url: &str) -> String {
     let Some(i) = url.find("://") else {
         return String::new();
     };
@@ -1618,7 +1753,7 @@ fn row_score_of(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
         + exact_bonus
         + phrase_pts
         + consensus_bonus(query, row, cov)
-        + serp_echo_penalty(row)
+        + serp_echo_penalty(query, row)
         + mirror_penalty(query, row)
         + bare_root_penalty(query, row)
         + script_penalty(query, row)
@@ -1650,19 +1785,29 @@ fn long_doc_pts(query: &str, row: &crate::row::Row, cov: &Coverage) -> i32 {
 /// The search-results-page penalty: a row whose title reads `Search results for ...` is an
 /// engine's own results page echoing the query back, not a page about it. It carries every word
 /// of the query by construction, so it can earn a full lexical score without answering anything.
-fn serp_echo_penalty(row: &crate::row::Row) -> i32 {
+///
+/// The same echo wears a thesaurus here: `crossword clue ...` and `... - Wordplays.com` repeat
+/// the query back word for word and answer nothing, so they pay the same price. That rule fires
+/// only when the query did not ask for a crossword or a puzzle, because then the clue page is the
+/// answer and not the echo.
+fn serp_echo_penalty(query: &str, row: &crate::row::Row) -> i32 {
     const MARKS: [&str; 4] = [
         "search results for ",
         "search results:",
         "search results -",
         "search results |",
     ];
+    const WORDPLAY: [&str; 2] = ["crossword clue", "wordplays"];
     let title = row.title.trim().to_ascii_lowercase();
     if MARKS.iter().any(|m| title.starts_with(m)) {
-        -4
-    } else {
-        0
+        return -4;
     }
+    let asked = query.to_ascii_lowercase();
+    let wanted = asked.contains("crossword") || asked.contains("puzzle");
+    if !wanted && WORDPLAY.iter().any(|m| title.contains(m)) {
+        return -4;
+    }
+    0
 }
 
 /// The most a snippet match is worth, however many query terms a page's prose repeats.
@@ -2020,6 +2165,111 @@ mod tests {
             vec!["nvv4l2decoder", "drop-frame-interval"]
         );
         assert!(terms("a b c").is_empty());
+    }
+
+    #[test]
+    fn a_flag_is_a_dash_and_not_a_number_and_not_a_bare_dash() {
+        assert_eq!(classify_token("-euo"), TokenClass::Flag);
+        assert_eq!(classify_token("-sSfL"), TokenClass::Flag);
+        assert_eq!(classify_token("-rf"), TokenClass::Flag);
+        assert_eq!(classify_token("--onto"), TokenClass::Flag);
+        assert_eq!(classify_token("--files-with-matches"), TokenClass::Flag);
+        assert_eq!(classify_token("-5"), TokenClass::NumericLiteral);
+        assert_eq!(classify_token("-5.5"), TokenClass::NumericLiteral);
+        // The two shapes that look like flags and are not: an internal hyphen and a bare dash.
+        assert_eq!(classify_token("low-rank"), TokenClass::Word);
+        assert_eq!(classify_token("e-commerce"), TokenClass::Word);
+        assert_eq!(classify_token("2003-2023"), TokenClass::Word);
+        assert_eq!(classify_token("1.5L"), TokenClass::Word);
+        assert_eq!(classify_token("-"), TokenClass::Word);
+        assert_eq!(classify_token("--"), TokenClass::Word);
+        assert_eq!(classify_token("rg"), TokenClass::Word);
+    }
+
+    #[test]
+    fn a_query_without_a_flag_has_no_cli_shape() {
+        // Internal hyphens are not flags, so this query is searched exactly as written.
+        assert!(cli_shape("low-rank adaptation e-commerce").is_none());
+        assert!(cli_shape("drop-frame-interval decoder").is_none());
+        assert!(cli_shape("rg files-with-matches").is_none());
+    }
+
+    #[test]
+    fn the_cli_shape_names_the_flags_the_question_and_the_command() {
+        let shape = cli_shape("systemd journalctl --vacuum-time").unwrap();
+        assert_eq!(shape.raw, "systemd journalctl --vacuum-time");
+        assert_eq!(shape.sanitized, "systemd journalctl");
+        assert_eq!(shape.flags, vec!["--vacuum-time"]);
+        assert_eq!(shape.commands, vec!["journalctl", "systemd"]);
+
+        // The word the flag hangs off leads, then the first word.
+        let shape = cli_shape("bash set -euo pipefail").unwrap();
+        assert_eq!(shape.sanitized, "bash set pipefail");
+        assert_eq!(shape.commands, vec!["set", "bash"]);
+
+        // One command, said twice, is one candidate.
+        let shape = cli_shape("rg --files-with-matches").unwrap();
+        assert_eq!(shape.sanitized, "rg");
+        assert_eq!(shape.commands, vec!["rg"]);
+
+        let shape = cli_shape("curl -sSfL flags explained").unwrap();
+        assert_eq!(shape.sanitized, "curl flags explained");
+        assert_eq!(shape.commands, vec!["curl"]);
+
+        // A cluster stays one flag: it is never split into letters.
+        let shape = cli_shape("tar -xzvf archive.tar.gz").unwrap();
+        assert_eq!(shape.flags, vec!["-xzvf"]);
+        assert_eq!(shape.commands, vec!["tar"]);
+    }
+
+    #[test]
+    fn a_flag_shaped_query_keeps_its_command_word_as_a_term() {
+        // The four-character floor used to drop `rg` and keep the flag spelling with hyphens.
+        assert_eq!(terms("rg --files-with-matches"), vec!["files-with-matches", "rg"]);
+        // A two-letter command survives because the query is flag-shaped...
+        assert_eq!(terms("df -h"), vec!["df"]);
+        assert_eq!(terms("ssh config --proxyjump"), vec!["config", "proxyjump", "ssh"]);
+        // ...and a flag stem that the floor would have dropped survives with it.
+        assert_eq!(terms("bash set -euo pipefail"), vec!["bash", "pipefail", "set", "euo"]);
+        // A query with no flag token is untouched: `ssh` is still under the four-character floor.
+        assert_eq!(terms("ssh config proxyjump"), vec!["config", "proxyjump"]);
+        // And the flag's own leading hyphens are not part of its term.
+        assert!(!terms("--vacuum-time journalctl").iter().any(|t| t.starts_with('-')));
+    }
+
+    #[test]
+    fn a_query_without_a_flag_keeps_the_old_terms_repeats_and_all() {
+        // The old scan, verbatim. For a query that spells no flag the new term list has to be
+        // this exact list: same runs, same floor, same order, duplicates included.
+        fn old(query: &str) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut cur = String::new();
+            for ch in query.chars() {
+                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '+' || ch == '-' {
+                    cur.push(ch.to_ascii_lowercase());
+                } else {
+                    if cur.chars().count() >= 4 {
+                        out.push(cur.clone());
+                    }
+                    cur.clear();
+                }
+            }
+            if cur.chars().count() >= 4 {
+                out.push(cur);
+            }
+            out
+        }
+        for query in [
+            "python python python",
+            "low-rank adaptation e-commerce",
+            "django migrations squash",
+            "nvv4l2decoder drop-frame-interval",
+            "+cpp +rust 2003-2023",
+            "a b c",
+            "   ",
+        ] {
+            assert_eq!(terms(query), old(query), "{:?}", query);
+        }
     }
 
     #[test]
@@ -4145,14 +4395,24 @@ mod tests {
             "Search results | bridge engineer",
         ] {
             let row = crate::row::Row::raw(title, "https://engine.example/s", "");
-            assert_eq!(serp_echo_penalty(&row), -4, "{}", title);
+            assert_eq!(serp_echo_penalty(q, &row), -4, "{}", title);
         }
         let mention = crate::row::Row::raw(
             "How search results for a query are ranked",
             "https://example.org/a",
             "",
         );
-        assert_eq!(serp_echo_penalty(&mention), 0);
+        assert_eq!(serp_echo_penalty(q, &mention), 0);
+        // A clue page echoing a query that asked for one is the answer, not the echo.
+        let clue = crate::row::Row::raw(
+            "Crossword clue: bridge engineer",
+            "https://wordplays.example/clue/1",
+            "",
+        );
+        assert_eq!(serp_echo_penalty("crossword clue bridge engineer", &clue), 0);
+        assert_eq!(serp_echo_penalty("bridge engineer puzzle", &clue), 0);
+        // The same page under a query that did not ask for a word game is an echo.
+        assert_eq!(serp_echo_penalty("bridge engineer 1937", &clue), -4);
         // At the top of the draw with every word of the question in its title, the echo still
         // loses to the article behind it.
         let answer = crate::row::Row::raw(

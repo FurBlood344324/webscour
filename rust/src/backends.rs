@@ -256,9 +256,10 @@ pub fn relax_query(query: &str) -> Option<String> {
 
 /// Filter, rank and validate a completed SearXNG pool against `eval_query`.
 ///
-/// When draw 2 ran with a relaxed query, `eval_query` is that relaxed string so valid rows
-/// matching the unflagged words (for example `files-with-matches` for `--files-with-matches`)
-/// are not discarded by the raw flag spelling.
+/// `eval_query` is the query that draw was actually sent with. The relaxed spelling is never the
+/// evaluation query of a raw draw: a row that answers the raw question would then be deleted for
+/// not carrying a word the relaxed draw invented, which is how a rank-1 manpage came to be lost
+/// out of a pool of twenty good rows.
 fn finish_searx_draw(
     eval_query: &str,
     got: Vec<Row>,
@@ -266,6 +267,17 @@ fn finish_searx_draw(
     dead_count: usize,
 ) -> Result<Vec<Row>, FetchError> {
     let pool = util::pick_on_topic(eval_query, got);
+    finish_searx_pool(eval_query, pool, limit, dead_count)
+}
+
+/// The same finishing pass over a pool that was already filtered, each part of it by the query it
+/// came back from. The rank is the raw question's, because that is the question that was asked.
+fn finish_searx_pool(
+    eval_query: &str,
+    pool: Vec<Row>,
+    limit: usize,
+    dead_count: usize,
+) -> Result<Vec<Row>, FetchError> {
     let got = util::refine(eval_query, pool, limit);
     if got.is_empty() {
         return Err(FetchError::new(format!(
@@ -279,9 +291,27 @@ fn finish_searx_draw(
     Ok(got)
 }
 
+/// Two draws of one question as a single pool, each kept on the evidence of the query it was sent
+/// with.
+///
+/// Both draws are kept, because a second draw is another look at the same question rather than a
+/// replacement for the first. What is not shared is the judgement: the raw draw is filtered by
+/// the raw question and the relaxed draw by the relaxed spelling, so neither can delete a row the
+/// other one earned. With no relaxation the two draws are the same question and the pool is
+/// filtered once.
+fn fuse_draws(raw_query: &str, raw: Vec<Row>, relaxed: Option<&str>, again: Vec<Row>) -> Vec<Row> {
+    match relaxed {
+        None => util::pick_on_topic(raw_query, merge_draws(raw, again)),
+        Some(relaxed_query) => merge_draws(
+            util::pick_on_topic(raw_query, raw),
+            util::pick_on_topic(relaxed_query, again),
+        ),
+    }
+}
+
 /// The SearXNG query for `--source web`.
 pub fn searx_web(query: &str, limit: usize, category: &str, verbose: bool) -> Result<Vec<Row>, FetchError> {
-    let (mut got, mut dead) = searx_ask(&searx_params(query, category), verbose)?;
+    let (got, mut dead) = searx_ask(&searx_params(query, category), verbose)?;
     if !dead.is_empty() && verbose {
         eprintln!(
             "searxng: {} engine(s) down: {}",
@@ -289,26 +319,20 @@ pub fn searx_web(query: &str, limit: usize, category: &str, verbose: bool) -> Re
             dead.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
         );
     }
-    // An engine that timed out at that instant does not mean the web is empty, and it does not
-    // mean the answer is unrelated either. One retry only: a loop here is the scraper behaviour
+    // The raw draw is judged by its own query first. An engine that timed out at that instant
+    // does not mean the web is empty, and it does not mean the answer is unrelated either, so a
+    // thin draw still gets the second look. One retry only: a loop here is the scraper behaviour
     // this tool exists to avoid.
-    let mut relaxed_used: Option<String> = None;
     let first_pick = util::prefer_on_topic(query, got.clone(), limit);
-    if got.len() < SEARX_RETRY_BELOW || !util::related(query, &first_pick) {
-        // Both draws are kept. A second draw is another look at the same question, not a
-        // replacement for the first: the rows only the first found are evidence too, and the
-        // merge is deduped and ranked, so the retry can no longer lose a row. The second look
-        // asks the relaxed query when there is one: repeating a flag-negated query is the one
-        // retry guaranteed to return the same nothing.
-        let relaxed = relax_query(query);
-        let second = relaxed.as_deref().unwrap_or(query);
-        let (again, dead2) = searx_ask(&searx_params(second, category), verbose)?;
-        got = merge_draws(got, again);
-        union_dead(&mut dead, dead2);
-        relaxed_used = relaxed;
+    if got.len() >= SEARX_RETRY_BELOW && !first_pick.is_empty() && util::related(query, &first_pick) {
+        return finish_searx_draw(query, got, limit, dead.len());
     }
-    let eval = relaxed_used.as_deref().unwrap_or(query);
-    finish_searx_draw(eval, got, limit, dead.len())
+    let relaxed = relax_query(query);
+    let second = relaxed.as_deref().unwrap_or(query);
+    let (again, dead2) = searx_ask(&searx_params(second, category), verbose)?;
+    union_dead(&mut dead, dead2);
+    let pool = fuse_draws(query, got, relaxed.as_deref(), again);
+    finish_searx_pool(query, pool, limit, dead.len())
 }
 
 /// Two draws of the same question as one list: the first draw keeps its order and its rows, the
@@ -485,8 +509,40 @@ fn intent_source(query: &str) -> Option<&'static str> {
             return Some(source);
         }
     }
+    // Wikipedia is the last and narrowest row in the table: a natural question that names a fact
+    // to look up. A keyword query, a developer question and a CLI incantation never land here,
+    // so the encyclopedia endpoint is not spent on every second query.
+    if util::cli_shape(query).is_none()
+        && util::is_natural_question(query)
+        && WIKIPEDIA_TRIGGERS
+            .iter()
+            .any(|key| words.iter().any(|word| word.as_str() == *key))
+    {
+        return Some("wikipedia");
+    }
     None
 }
+
+/// Whole-word factual triggers: a question about a person, a place, an event or a work, which an
+/// encyclopedia answers from one article and a web index scatters over ten. Narrow on purpose:
+/// every one of these is a fact a page can carry in its first line.
+const WIKIPEDIA_TRIGGERS: [&str; 15] = [
+    "born",
+    "died",
+    "capital",
+    "nobel",
+    "founded",
+    "invented",
+    "president",
+    "author",
+    "discovered",
+    "battle",
+    "treaty",
+    "empire",
+    "population",
+    "currency",
+    "director",
+];
 
 /// Which source `--source web` asks beside SearXNG.
 ///
@@ -505,12 +561,17 @@ pub fn augment_sources(query: &str, broad: bool) -> Vec<&'static str> {
 
 /// The query a named source is asked. arXiv is the one source whose search matches every token
 /// against a paper, so a sentence is asked with its meta words removed: "lora low-rank adaptation
-/// original paper" would otherwise hunt for "original" in an abstract.
-fn source_query(name: &str, query: &str) -> String {
-    if name == "arxiv" {
-        sources::clean_arxiv_query(query)
-    } else {
-        query.to_string()
+/// original paper" would otherwise hunt for "original" in an abstract. The manual index gets the
+/// question with its flags gone, because `--vacuum-time` is a shell spelling and not a word
+/// Mankier has ever indexed.
+pub fn source_query(name: &str, query: &str) -> String {
+    match name {
+        "arxiv" => sources::clean_arxiv_query(query),
+        "man" => match util::cli_shape(query) {
+            Some(shape) if !shape.sanitized.trim().is_empty() => shape.sanitized,
+            _ => relax_query(query).unwrap_or_else(|| query.to_string()),
+        },
+        _ => query.to_string(),
     }
 }
 
@@ -530,6 +591,10 @@ fn named_draw(name: &str, query: &str, limit: usize) -> Draw {
             )
         }),
         "hn" => crate::search::hn_search(query, limit).map(|rows| (rows, None)),
+        // `so` is a live source, but it lives in `search.rs` rather than in the keyless fetch
+        // table, so without this arm a name that reached the intent table would compile and then
+        // fail at runtime with `unknown source "so"`.
+        "so" => crate::search::so_search(query, limit).map(|rows| (rows, None)),
         "arxiv" => crate::search::arxiv_search(query, limit).map(|rows| (rows, None)),
         other => match sources::fetch(other, query, limit) {
             Some(Ok(rows)) => Ok((rows, None)),
@@ -605,6 +670,141 @@ fn fallback_query(query: &str) -> String {
     relax_query(query).unwrap_or_else(|| query.to_string())
 }
 
+/// The hosts a command's own manual is read from: a row on one of these is the documentation of
+/// the command, not an article about it.
+pub const MANUAL_HOSTS: [&str; 5] = [
+    "mankier.com",
+    "man7.org",
+    "man.archlinux.org",
+    "freedesktop.org",
+    "curl.se",
+];
+
+/// True when the row is a manual page on a manual host, a subdomain included.
+pub fn manual_row(row: &Row) -> bool {
+    let host = util::host_of(&row.url);
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    MANUAL_HOSTS.iter().any(|domain| {
+        host == *domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
+/// True when the row names `command` as a whole word in its title or its url: a `rg(1)` title and
+/// `mankier.com/1/rg` do, and `mankier.com/1/grep` does not.
+fn names_command(row: &Row, command: &str) -> bool {
+    let command = command.to_ascii_lowercase();
+    whole_words(&row.title).iter().any(|w| w == &command)
+        || whole_words(&row.url).iter().any(|w| w == &command)
+}
+
+/// Lane B for a CLI-shaped query: the manual for the command the query names, at most two
+/// requests.
+///
+/// The candidates are the ones [`util::cli_shape`] hands over: the command the first flag hangs
+/// off, then the query's first word. The lane stops at the first draw that puts the command's own
+/// manual on a manual host, because a second request buys nothing once the first one answered. A
+/// draw that came back without that page is still kept as the lane's rows: a manual for a near
+/// command is better evidence than nothing.
+fn man_lane(shape: &util::CliShape, limit: usize) -> (Vec<Row>, Vec<String>) {
+    let mut notes: Vec<String> = Vec::new();
+    let mut best: Vec<Row> = Vec::new();
+    let asks: Vec<String> = if shape.commands.is_empty() {
+        // No command word to hang the flags off: ask the question with the flags removed, which
+        // is the spelling a manual index wants anyway.
+        vec![source_query("man", &shape.raw)]
+    } else {
+        shape.commands.clone()
+    };
+    for ask in asks.iter().take(2) {
+        if ask.trim().is_empty() {
+            continue;
+        }
+        match named_draw("man", ask, limit) {
+            Ok((rows, _)) if !rows.is_empty() => {
+                let rows = sources::tag_source(rows, "man");
+                if rows
+                    .iter()
+                    .any(|row| manual_row(row) && names_command(row, ask))
+                {
+                    return (rows, notes);
+                }
+                if best.is_empty() {
+                    best = rows;
+                }
+            }
+            Ok(_) => notes.push(format!("backend man: 0 results for {:?}", ask)),
+            Err(e) => notes.push(format!("backend man: {}", e)),
+        }
+    }
+    (best, notes)
+}
+
+/// Lane A and Lane B at the same moment: the web draw for the question, and the manual for the
+/// command it names.
+///
+/// Returns the fused answer and whether Lane B carried a manual page, which is what keeps the
+/// five-scraper fallback chain off a question a manpage has already answered.
+fn web_with_man_lane<W: FnMut(&str)>(
+    query: &str,
+    limit: usize,
+    category: &str,
+    extra: Option<&'static str>,
+    shape: &util::CliShape,
+    verbose: bool,
+    warn: &mut W,
+) -> (Vec<Row>, bool) {
+    let (lane_a, man_rows, notes) = std::thread::scope(|scope| {
+        let h_a = scope.spawn(|| {
+            let mut buffer: Vec<String> = Vec::new();
+            let mut note = |text: &str| buffer.push(text.to_string());
+            let rows = match extra {
+                Some(name) => searx_with(query, limit, category, name, verbose, &mut note),
+                None => match searx_web(query, limit, category, verbose) {
+                    Ok(rows) => rows,
+                    Err(e) => {
+                        note(&format!("backend searxng: {}", e));
+                        Vec::new()
+                    }
+                },
+            };
+            (rows, buffer)
+        });
+        let h_b = scope.spawn(|| man_lane(shape, limit));
+        let (lane_a, mut notes) = match h_a.join() {
+            Ok(pair) => pair,
+            Err(_) => (
+                Vec::new(),
+                vec!["backend searxng: worker thread panicked".to_string()],
+            ),
+        };
+        let (man_rows, man_notes) = match h_b.join() {
+            Ok(pair) => pair,
+            Err(_) => (
+                Vec::new(),
+                vec!["backend man: worker thread panicked".to_string()],
+            ),
+        };
+        notes.extend(man_notes);
+        (lane_a, man_rows, notes)
+    });
+    for note in &notes {
+        warn(note);
+    }
+    let hit = man_rows.iter().any(manual_row);
+    let fused = if man_rows.is_empty() {
+        lane_a
+    } else {
+        // Fusion, not substitution: the manual's first place is one voice in the fused ranking,
+        // so a rank-1 manpage survives a twenty-row web draw and does not bury an answer that
+        // the web draw had found.
+        rrf_merge(query, vec![lane_a, man_rows], limit)
+    };
+    (fused, hit)
+}
+
 /// `--source web` without `--broad`: SearXNG, one intent source beside it when the query names a
 /// subject that source answers, then the keyless fallbacks while the answer is still thin.
 fn plain_web<W: FnMut(&str)>(
@@ -621,17 +821,41 @@ fn plain_web<W: FnMut(&str)>(
     } else {
         Vec::new()
     };
-    let mut results = match extra.first().copied() {
-        Some(name) => searx_with(query, limit, category, name, verbose, warn),
-        None => match searx_web(query, limit, category, verbose) {
-            Ok(rows) => rows,
-            Err(e) => {
-                warn(&format!("backend searxng: {}", e));
-                Vec::new()
-            }
-        },
+    // A CLI incantation names a command, and that command's manual is the page the question is
+    // asking for. The shape is read once, here, and both lanes hang off it.
+    let shape = if category.is_empty() {
+        util::cli_shape(query)
+    } else {
+        None
     };
-    if thin_answer(query, &results, limit, category) {
+    let (mut results, man_hit) = match &shape {
+        Some(shape) => web_with_man_lane(
+            query,
+            limit,
+            category,
+            extra.first().copied(),
+            shape,
+            verbose,
+            warn,
+        ),
+        None => {
+            let rows = match extra.first().copied() {
+                Some(name) => searx_with(query, limit, category, name, verbose, warn),
+                None => match searx_web(query, limit, category, verbose) {
+                    Ok(rows) => rows,
+                    Err(e) => {
+                        warn(&format!("backend searxng: {}", e));
+                        Vec::new()
+                    }
+                },
+            };
+            (rows, false)
+        }
+    };
+    // A manual page under the command's own flags is the answer, so the five-scraper chain that
+    // used to follow it is pure cost: `rg --files-with-matches` spent 40 s there and came back
+    // with nothing the manpage had not already said.
+    if thin_answer(query, &results, limit, category) && !man_hit {
         // The fallbacks are asked the relaxed question, and validated against it, for the same
         // reason the SearXNG retry is. Under the raw query they would find nothing and then
         // throw the nothing away as unrelated.
@@ -919,6 +1143,7 @@ pub struct Route<'a> {
     pub category: &'a str,
     pub broad: bool,
     pub deep: bool,
+    pub cache_ttl: Option<u64>,
 }
 
 /// The whole web chain: the cache, then SearXNG (or the broad bundle, or the deep fusion), then
@@ -935,6 +1160,7 @@ pub fn web_search<W: FnMut(&str)>(
         category,
         broad,
         deep,
+        cache_ttl,
     } = route;
     let key = cache::Key {
         source: "web",
@@ -943,11 +1169,12 @@ pub fn web_search<W: FnMut(&str)>(
         deep,
         query,
     };
-    let cache_dir = cache::dir();
+    let ttl_env = std::env::var("WSC_CACHE_TTL").ok();
+    let ttl = cache::resolve_ttl(cache_ttl, ttl_env.as_deref(), "web", category);
     let cached = if cache::off(no_cache) {
         None
     } else {
-        cache::get(&cache_dir, &key, limit)
+        cache::get_with_ttl(&key, limit, ttl)
     };
     if let Some(hit) = cached {
         return (hit.rows, None);
@@ -960,14 +1187,14 @@ pub fn web_search<W: FnMut(&str)>(
         (plain_web(query, limit, category, verbose, warn), None)
     };
     // An empty answer is not cached: a closed door is worth retrying, and caching it would make
-    // the tool report a dead web for twenty minutes after one bad minute. The live GitHub
+    // the tool report a dead web for its whole TTL after one bad minute. The live GitHub
     // rate-limit footer is never stored either: a cache hit spends no quota, and GitHub's search
     // window resets every 60 seconds, so a cached remaining count would be stale.
     if !results.is_empty() && !cache::off(no_cache) {
-        cache::put(
-            &cache_dir,
+        cache::put_with_ttl(
             &key,
             &cache::Entry::new(limit, results.clone(), None),
+            ttl,
         );
     }
     (results, note)
@@ -1089,6 +1316,133 @@ mod tests {
     }
 
     #[test]
+    fn a_relaxed_retry_never_scores_the_raw_draw() {
+        let raw_query = "rg --files-with-matches";
+        let relaxed = relax_query(raw_query);
+        assert_eq!(relaxed.as_deref(), Some("rg files-with-matches"));
+        // The draw SearXNG gave for the raw question: its manpage first, then two pages about
+        // the same option written by people.
+        let raw = vec![
+            Row::raw(
+                "rg(1)",
+                "https://www.mankier.com/1/rg",
+                "Search files for lines that match a pattern",
+            ),
+            Row::raw(
+                "rg: print only filenames",
+                "https://unix.stackexchange.com/questions/453183/ripgrep-print-only-filenames",
+                "rg --files-with-matches",
+            ),
+        ];
+        // The second look found the one page that spells the flag without its hyphens.
+        let again = vec![Row::raw(
+            "TIL: ripgrep files-with-matches",
+            "https://jakeworth.com/tils/ripgrep-files-with-matches/",
+            "",
+        )];
+        // What the removed `eval = relaxed` substitution did to the merged pool: the relaxed
+        // term set kept the one page that spells the flag and deleted the manpage.
+        let old_eval = util::pick_on_topic(
+            relaxed.as_deref().unwrap(),
+            merge_draws(raw.clone(), again.clone()),
+        );
+        assert_eq!(old_eval.len(), 1, "{:?}", old_eval.iter().map(|r| &r.url).collect::<Vec<_>>());
+        assert_eq!(old_eval[0].url, "https://jakeworth.com/tils/ripgrep-files-with-matches/");
+        // Each draw is now judged by the query it was sent with, so the rank-1 raw hit survives
+        // beside the row the relaxed look found.
+        let fused = fuse_draws(raw_query, raw, relaxed.as_deref(), again);
+        let got: Vec<&str> = fused.iter().map(|r| r.url.as_str()).collect();
+        assert!(got.contains(&"https://www.mankier.com/1/rg"), "{:?}", got);
+        assert!(got.contains(&"https://jakeworth.com/tils/ripgrep-files-with-matches/"));
+    }
+
+    #[test]
+    fn a_manpage_at_lane_b_rank_one_survives_a_twenty_row_web_draw() {
+        let query = "rg --files-with-matches";
+        let lane_a: Vec<Row> = (0..20)
+            .map(|i| {
+                Row::raw(
+                    &format!("ripgrep files-with-matches {}", i),
+                    &format!("https://blog.example.com/ripgrep/files-with-matches/{}/", i),
+                    "rg files-with-matches",
+                )
+            })
+            .collect();
+        let lane_b = vec![Row::raw(
+            "rg(1)",
+            "https://www.mankier.com/1/rg",
+            "Search files for lines that match a pattern",
+        )];
+        let fused = rrf_merge(query, vec![lane_a, lane_b], 8);
+        let got: Vec<&str> = fused.iter().map(|r| r.url.as_str()).collect();
+        assert!(got.contains(&"https://www.mankier.com/1/rg"), "{:?}", got);
+    }
+
+    #[test]
+    fn only_a_manual_host_counts_as_the_manual_lane_hitting() {
+        let manual = [
+            "https://www.mankier.com/1/rg",
+            "https://man7.org/linux/man-pages/man1/journalctl.1.html",
+            "https://man.archlinux.org/man/rg.1.en",
+            "https://www.freedesktop.org/software/systemd/man/latest/journalctl.html",
+            "https://curl.se/docs/manpage.html",
+        ];
+        for url in manual {
+            assert!(manual_row(&Row::raw("x", url, "")), "{}", url);
+        }
+        for url in [
+            "https://blog.example.com/rg-flags/",
+            "https://notmankier.com/1/rg",
+            "https://man7.org.example.com/1/rg",
+        ] {
+            assert!(!manual_row(&Row::raw("x", url, "")), "{}", url);
+        }
+        // The command has to be the row's own, as a whole word: `grep` is not `rg`.
+        assert!(names_command(
+            &Row::raw("rg(1)", "https://www.mankier.com/1/rg", ""),
+            "rg"
+        ));
+        assert!(!names_command(
+            &Row::raw("grep(1)", "https://www.mankier.com/1/grep", ""),
+            "rg"
+        ));
+    }
+
+    #[test]
+    fn the_manual_is_asked_the_question_without_its_flags() {
+        assert_eq!(
+            source_query("man", "systemd journalctl --vacuum-time"),
+            "systemd journalctl"
+        );
+        assert_eq!(source_query("man", "rg --files-with-matches"), "rg");
+        // No flag token: the question is asked as written.
+        assert_eq!(source_query("man", "journalctl vacuum-time"), "journalctl vacuum-time");
+        // With no flag but operator punctuation, the relaxation is the only rewrite.
+        assert_eq!(source_query("man", "python: asyncio"), "python asyncio");
+    }
+
+    #[test]
+    fn wikipedia_is_the_last_and_narrowest_intent() {
+        // A natural question that names a fact to look up.
+        assert_eq!(
+            intent_source("who was marie curie and when was she born?"),
+            Some("wikipedia")
+        );
+        assert_eq!(
+            intent_source("when did the ottoman empire fall and who signed the treaty?"),
+            Some("wikipedia")
+        );
+        // A keyword query is not a question, however many triggers it spells.
+        assert_eq!(intent_source("capital gains tax calculator"), None);
+        assert_eq!(intent_source("rust async runtime"), None);
+        // A specialist that matches earlier keeps its row.
+        assert_eq!(intent_source("css battle of the week"), Some("mdn"));
+        assert_eq!(intent_source("systemd journalctl --vacuum-time"), Some("archwiki"));
+        // A CLI incantation never lands on the encyclopedia, even with a trigger in it.
+        assert_eq!(intent_source("--vacuum-time born"), None);
+    }
+
+    #[test]
     fn a_flag_negated_query_is_relaxed_for_the_second_draw() {
         assert_eq!(
             relax_query("bash set -euo pipefail").as_deref(),
@@ -1127,13 +1481,18 @@ mod tests {
             "https://docs.example/ripgrep/files-with-matches",
             "print only the paths with at least one match",
         )];
-        // Under the raw query (`--files-with-matches`), a page spelling `files-with-matches`
-        // without leading hyphens fails `related` and would be discarded.
-        assert!(finish_searx_draw(query, rows.clone(), 5, 0).is_err());
-        // Under the relaxed query (`rg files-with-matches`), the same valid row survives.
+        // The raw term set drops the flag's leading hyphens now, so the page that spells the
+        // option without them is evidence for the raw draw as well as for the relaxed one.
+        let raw_kept = finish_searx_draw(query, rows.clone(), 5, 0).expect("raw row passes");
+        assert_eq!(raw_kept.len(), 1);
         let kept = finish_searx_draw(&relaxed, rows, 5, 0).expect("relaxed row passes");
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].url, "https://docs.example/ripgrep/files-with-matches");
+        // And a row that carries the command alone is the reason the raw draw is never finished
+        // with the relaxed string: only the raw query has `rg` as a term.
+        let manual = vec![Row::raw("rg(1)", "https://www.mankier.com/1/rg", "")];
+        assert!(finish_searx_draw(query, manual.clone(), 5, 0).is_ok());
+        assert!(finish_searx_draw(&relaxed, manual, 5, 0).is_err());
     }
 
     #[test]
@@ -1409,14 +1768,15 @@ mod tests {
     fn the_fallback_probe_is_the_relaxed_question() {
         assert_eq!(fallback_query("rg --files-with-matches"), "rg files-with-matches");
         assert_eq!(fallback_query("django migrations squash"), "django migrations squash");
-        // the rule the probe exists for: a page that spells the option without its leading
-        // hyphens is an answer, and the raw spelling refuses it before it can be printed
+        // A page that spells the option without its leading hyphens is an answer. Since the flag
+        // hyphens are no longer part of the term, the raw spelling keeps it too; the probe's
+        // remaining job is the engine-side spelling, not the local filter.
         let page = vec![Row::raw(
             "ripgrep files-with-matches",
             "https://docs.example/ripgrep/files-with-matches",
             "print only the paths with at least one match",
         )];
-        assert!(accept_draw("rg --files-with-matches", page.clone()).is_err());
+        assert!(accept_draw("rg --files-with-matches", page.clone()).is_ok());
         assert!(
             accept_draw(&fallback_query("rg --files-with-matches"), page).is_ok(),
             "the relaxed probe discarded every fallback row"

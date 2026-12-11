@@ -139,6 +139,26 @@ fn the_two_json_indexes_are_parsed_and_asked_before_the_scrapers() {
 }
 
 #[test]
+fn the_wikidata_fixture_resolves_an_entity_and_drops_the_prose_less_entry() {
+    let rows = sources::parse_wikidata(&fixture("wikidata.json"), 5);
+    assert_eq!(rows.len(), 3, "the entry with no label and no prose is not a row");
+    assert_eq!(rows[0].title, "Marie Curie");
+    assert_eq!(rows[0].url, "https://www.wikidata.org/wiki/Q7186");
+    assert!(rows[0].snippet.contains("physicist and chemist"));
+    assert_eq!(rows[0].engines, vec!["wikidata"]);
+    assert!(rows[0].published.is_none(), "an entity has no publication date");
+    assert_eq!(rows[1].url, "https://www.wikidata.org/wiki/Q114939443");
+    assert_eq!(rows[2].url, "https://www.wikidata.org/wiki/Q30668387");
+    for row in &rows {
+        assert!(
+            row.url.starts_with("https://www.wikidata.org/wiki/Q"),
+            "{}",
+            row.url
+        );
+    }
+}
+
+#[test]
 fn every_keyless_fixture_carries_the_fact_a_reader_searches_for() {
     let w = sources::parse_wikipedia(&json("wikipedia.json"));
     assert_eq!(w[0].url, "https://en.wikipedia.org/wiki/Transformer_(deep_learning)");
@@ -231,7 +251,7 @@ fn the_renderer_is_the_numbered_format_with_an_engine_tag() {
 #[test]
 fn the_source_table_is_complete_and_the_help_matches_it() {
     let help = sources::sources_help();
-    assert_eq!(sources::API_SOURCES.len(), 19);
+    assert_eq!(sources::API_SOURCES.len(), 20);
     for name in sources::API_SOURCES {
         assert!(sources::fetcher(name).is_some(), "{} has no fetcher", name);
         if name != "arxiv-api" {
