@@ -1,0 +1,248 @@
+[
+ {
+  "title": "Rust async runtime comparison: a survey",
+  "url": "https://example.engineering/rust-async-runtime-survey",
+  "snippet": "Twelve runtimes, their scheduling model, their I/O backend and their maintenance status.",
+  "engines": [
+   "brave",
+   "google"
+  ]
+ },
+ {
+  "title": "Comparing Rust async runtimes",
+  "url": "https://example-bench.example.dev/rust-async-runtimes",
+  "snippet": "Throughput, tail latency and memory across Tokio, async-std, smol and glommio on the same echo server, with the benchmark harness published.",
+  "engines": [
+   "brave",
+   "google"
+  ]
+ },
+ {
+  "title": "Rust async runtime comparison: the numbers",
+  "url": "https://example.io/rust-async-runtime-numbers",
+  "snippet": "The comparison that matters is not requests per second at saturation but the shape of the tail: a work-stealing runtime keeps p99 flat where a single-threaded one queues.",
+  "engines": [
+   "duckduckgo"
+  ]
+ },
+ {
+  "title": "Rust async runtime comparison: tail latency",
+  "url": "https://example.io/rust-runtime-tail-latency",
+  "snippet": "p50 is the same everywhere. p99 separates the runtimes, and the gap is scheduling, not syscalls.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Rust async runtime comparison: concurrency models",
+  "url": "https://example.engineering/rust-runtime-concurrency-models",
+  "snippet": "Work stealing, thread per core and a single-threaded executor, and what each does to the shape of the tail.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Ask HN: which Rust async runtime do you use?",
+  "url": "https://news.ycombinator.com/item?id=38901",
+  "snippet": "Tokio, because everything else assumes it. smol for small tools where the dependency tree matters more than the throughput.",
+  "engines": [
+   "hn"
+  ]
+ },
+ {
+  "title": "Rust runtime comparison: compile time and binary size",
+  "url": "https://example.dev/posts/rust-runtime-build-cost",
+  "snippet": "A hello-world service: smol builds fastest and smallest, Tokio the slowest and largest, and the difference is the feature set each runtime carries.",
+  "engines": [
+   "devto"
+  ]
+ },
+ {
+  "title": "Rust async runtime benchmark methodology",
+  "url": "https://example-bench.example.dev/methodology",
+  "snippet": "Warmup, connection reuse, CPU pinning and the load generator, all published so the numbers can be reproduced.",
+  "engines": [
+   "duckduckgo"
+  ]
+ },
+ {
+  "title": "Rust runtime comparison: ecosystem fit",
+  "url": "https://example.dev/posts/rust-runtime-ecosystem-fit",
+  "snippet": "Hyper, Tonic, Axum and SQLx assume Tokio. A runtime is chosen by its neighbours.",
+  "engines": [
+   "devto"
+  ]
+ },
+ {
+  "title": "Async in depth: the Rust async book",
+  "url": "https://rust-lang.github.io/async-book/",
+  "snippet": "Futures, executors, wakers and the poll model. A runtime is an executor plus a reactor plus a set of work-stealing queues.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "smol: a small and fast async runtime",
+  "url": "https://github.com/smol-rs/smol",
+  "snippet": "A small async runtime built from async-executor, async-io and a handful of other crates. One dependency tree, no macros required.",
+  "engines": [
+   "github",
+   "google"
+  ]
+ },
+ {
+  "title": "Rust asenkron çalışma zamanları karşılaştırması",
+  "url": "https://example.com.tr/blog/rust-async-runtime-karsilastirma",
+  "snippet": "Tokio, async-std ve smol arasındaki farklar: iş çalma, io_uring desteği ve derleme süresi.",
+  "engines": [
+   "bing"
+  ]
+ },
+ {
+  "title": "tokio-rs/tokio: a runtime for writing reliable network applications",
+  "url": "https://github.com/tokio-rs/tokio",
+  "snippet": "A runtime for writing reliable, asynchronous, and slim applications with the Rust programming language.",
+  "engines": [
+   "github",
+   "google"
+  ]
+ },
+ {
+  "title": "Reddit: is async-std dead?",
+  "url": "https://reddit.com/r/rust/comments/example/is_async_std_dead",
+  "snippet": "Maintenance mode is not dead. The standard library's async traits changed what a second runtime has to offer.",
+  "engines": [
+   "reddit"
+  ]
+ },
+ {
+  "title": "Tokio console: debugging an async runtime",
+  "url": "https://tokio.rs/blog/2024/tokio-console",
+  "snippet": "A tool that shows the tasks, their poll times and the resources they wait on.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Why we chose Tokio over async-std",
+  "url": "https://engineering.example.io/tokio-over-async-std",
+  "snippet": "Ecosystem, not benchmarks. Every crate we needed was tested against Tokio first, and the runtime is a decision you make once.",
+  "engines": [
+   "brave"
+  ]
+ },
+ {
+  "title": "Reddit: smol vs tokio for a small CLI",
+  "url": "https://reddit.com/r/rust/comments/example/smol_vs_tokio_cli",
+  "snippet": "For a CLI that makes three requests, the runtime is not the bottleneck. Pick the smaller dependency tree.",
+  "engines": [
+   "reddit"
+  ]
+ },
+ {
+  "title": "Tokio: an asynchronous runtime for Rust",
+  "url": "https://tokio.rs/",
+  "snippet": "Tokio is a multi-threaded runtime with a work-stealing scheduler, an async I/O reactor and timers. It is the runtime most of the ecosystem is built against.",
+  "engines": [
+   "google",
+   "brave"
+  ]
+ },
+ {
+  "title": "embassy: async in no_std",
+  "url": "https://embassy.dev/",
+  "snippet": "An async runtime for embedded systems: no heap, no threads, one executor per core and a timer queue driven by the hardware.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "async-std: async version of the Rust standard library",
+  "url": "https://async.rs/",
+  "snippet": "async-std mirrors the standard library's API with async versions of its types and traits, and ships its own runtime.",
+  "engines": [
+   "bing",
+   "duckduckgo"
+  ]
+ },
+ {
+  "title": "Rust async runtime comparison: the short version",
+  "url": "https://example.io/rust-async-runtime-short",
+  "snippet": "Tokio for a service, smol for a tool, embassy for a microcontroller, and measure before you believe any of it.",
+  "engines": [
+   "brave"
+  ]
+ },
+ {
+  "title": "Rust async runtime comparison: cancellation",
+  "url": "https://example.io/rust-runtime-cancellation",
+  "snippet": "Dropping a future is the cancellation primitive. How quickly the runtime notices differs.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Rust async runtime comparison: the conclusion",
+  "url": "https://example.io/rust-runtime-conclusion",
+  "snippet": "There is no fastest runtime, only a workload that fits one. Tokio is the safe default and smol is the small one.",
+  "engines": [
+   "duckduckgo"
+  ]
+ },
+ {
+  "title": "A comparison of Rust async runtimes for network services",
+  "url": "https://example.engineering/rust-async-runtime-comparison",
+  "snippet": "Four runtimes, one HTTP service, three machines. Tokio led on throughput, glommio on p99 under load, and smol on binary size and compile time.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Rust async runtime overhead measured",
+  "url": "https://example.io/rust-async-overhead",
+  "snippet": "Task spawn, wake and context switch cost, measured per operation for each runtime.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Rust runtime comparison: memory per connection",
+  "url": "https://example.io/rust-runtime-memory-per-connection",
+  "snippet": "Task size, buffer size and the allocator. A runtime that allocates per task pays for every idle connection.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Rust runtime comparison: HTTP throughput",
+  "url": "https://example-bench.example.dev/rust-http-throughput",
+  "snippet": "Hyper on Tokio against a hand-written service on smol, same machine, same payload.",
+  "engines": [
+   "duckduckgo"
+  ]
+ },
+ {
+  "title": "Rust runtime comparison: startup time",
+  "url": "https://example-bench.example.dev/rust-runtime-startup",
+  "snippet": "A runtime that spawns N workers pays N thread creations before the first request.",
+  "engines": [
+   "duckduckgo"
+  ]
+ },
+ {
+  "title": "Rust runtime comparison: CPU efficiency",
+  "url": "https://example.io/rust-runtime-cpu",
+  "snippet": "Requests per CPU-second, which is the number a cloud bill reads.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Rust runtime comparison: a checklist",
+  "url": "https://example.io/rust-runtime-checklist",
+  "snippet": "I/O backend, scheduler, timer resolution, cancellation behaviour and maintenance status, in that order.",
+  "engines": [
+   "duckduckgo"
+  ]
+ }
+]

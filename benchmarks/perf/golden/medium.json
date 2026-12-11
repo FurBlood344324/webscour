@@ -1,0 +1,69 @@
+[
+ {
+  "title": "Provisioned Concurrency - AWS Lambda",
+  "url": "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+  "snippet": "You configure provisioned concurrency on a version or alias. Lambda keeps that many environments initialized and bills for the concurrency while it is allocated.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "AWS Lambda pricing",
+  "url": "https://aws.amazon.com/lambda/pricing/",
+  "snippet": "Provisioned concurrency costs $0.0000041667 per GB-second while allocated, plus the usual request and duration charges for what it serves.",
+  "engines": [
+   "google",
+   "bing"
+  ]
+ },
+ {
+  "title": "How much does provisioned concurrency cost?",
+  "url": "https://www.serverless.com/blog/provisioned-concurrency-cost",
+  "snippet": "At 10 GB of memory and 5 environments held for a month, the concurrency charge is roughly $54, before any request is served.",
+  "engines": [
+   "duckduckgo",
+   "brave"
+  ]
+ },
+ {
+  "title": "Provisioned concurrency pricing explained",
+  "url": "https://cloudcost.example.io/lambda-provisioned-concurrency-cost",
+  "snippet": "The unit is GB-second of allocated concurrency: memory times the number of environments times the seconds they are held. A 1 GB environment held for an hour costs about $0.015.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Reserved vs provisioned concurrency",
+  "url": "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html",
+  "snippet": "Reserved concurrency caps a function and is free; provisioned concurrency pre-warms environments and is billed.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Is provisioned concurrency expensive?",
+  "url": "https://reddit.com/r/aws/comments/example/provisioned_concurrency_cost",
+  "snippet": "It is cheap for a small pool during business hours and expensive for a large pool held all month. The schedule matters more than the memory size.",
+  "engines": [
+   "reddit"
+  ]
+ },
+ {
+  "title": "AWS Lambda provisioned concurrency fiyatı",
+  "url": "https://example.com.tr/blog/lambda-provisioned-concurrency-fiyat",
+  "snippet": "Ayrılan eşzamanlılık GB-saniye üzerinden ücretlendirilir; istek gelmese de ödeme yapılır. Aylık maliyet, bellek ve ayrılan ortam sayısıyla doğru orantılıdır.",
+  "engines": [
+   "bing"
+  ]
+ },
+ {
+  "title": "Lambda pricing: requests, duration, concurrency",
+  "url": "https://example-analytics.io/lambda-pricing-model",
+  "snippet": "Three meters run at once for a provisioned function: allocated GB-seconds, served requests, and the duration of those requests.",
+  "engines": [
+   "google",
+   "duckduckgo"
+  ]
+ }
+]

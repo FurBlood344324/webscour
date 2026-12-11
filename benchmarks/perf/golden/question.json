@@ -1,0 +1,69 @@
+[
+ {
+  "title": "Provisioned Concurrency - AWS Lambda",
+  "url": "https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html",
+  "snippet": "Provisioned Concurrency keeps a pool of initialized execution environments ready to respond in double-digit milliseconds. It removes the cold start from the request path for the versions and aliases…",
+  "engines": [
+   "google",
+   "brave"
+  ]
+ },
+ {
+  "title": "Managing Lambda cold starts with provisioned concurrency",
+  "url": "https://aws.amazon.com/blogs/compute/managing-lambda-cold-starts-with-provisioned-concurrency/",
+  "snippet": "A cold start happens when a request lands on an environment that has no initialized runtime. Provisioned concurrency pre-initializes environments, so the first request after a deploy does not pay for…",
+  "engines": [
+   "google",
+   "bing"
+  ]
+ },
+ {
+  "title": "Lambda cold start latency: the numbers",
+  "url": "https://lumigo.io/blog/lambda-cold-start-latency/",
+  "snippet": "Across runtimes, a cold start is tens of milliseconds for a small Node function and several hundred for a JVM one. Provisioned concurrency takes the boot out of the measured request, and a warm pool…",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "What is AWS Lambda provisioned concurrency?",
+  "url": "https://www.serverless.com/blog/provisioned-concurrency",
+  "snippet": "Provisioned concurrency is the number of execution environments kept warm for a function version or alias. Autoscaling can move that number with a schedule or with a target utilization policy.",
+  "engines": [
+   "duckduckgo"
+  ]
+ },
+ {
+  "title": "Provisioned concurrency and the deploy window",
+  "url": "https://www.vantage.sh/blog/provisioned-concurrency-deploy",
+  "snippet": "After a deploy, old environments drain while new ones initialize. Allocating provisioned concurrency to an alias lets the new version warm before traffic moves.",
+  "engines": [
+   "brave"
+  ]
+ },
+ {
+  "title": "Provisioned concurrency pricing in practice",
+  "url": "https://cloudcost.example.io/lambda-provisioned-concurrency-pricing",
+  "snippet": "You pay for concurrency-hours and for the requests served. A schedule that keeps a warm pool during business hours is cheaper than one that keeps it all week.",
+  "engines": [
+   "duckduckgo",
+   "brave"
+  ]
+ },
+ {
+  "title": "AWS Lambda provisioned concurrency maliyeti",
+  "url": "https://example.com.tr/blog/lambda-provisioned-concurrency-maliyet",
+  "snippet": "Provisioned concurrency ayrılan süre boyunca ücretlendirilir. Soğuk başlangıcı engellemek için ayrılan eşzamanlılık, istek gelmese de faturalanır.",
+  "engines": [
+   "bing"
+  ]
+ },
+ {
+  "title": "Serverless cold start benchmark 2024",
+  "url": "https://example-bench.example.dev/serverless-cold-start-2024",
+  "snippet": "We measured 12 runtimes on three clouds. Provisioned concurrency removed the tail on AWS, while the median barely moved because most requests already met a warm environment.",
+  "engines": [
+   "brave"
+  ]
+ }
+]

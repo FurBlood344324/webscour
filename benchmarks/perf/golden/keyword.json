@@ -1,0 +1,73 @@
+[
+ {
+  "title": "Migrations | Django documentation",
+  "url": "https://docs.djangoproject.com/en/6.1/topics/migrations/",
+  "snippet": "Migrations are Django's way of propagating changes you make to your models into the database schema. Squashing migrations lets you reduce the number of files before a deploy, which keeps startup chea…",
+  "engines": [
+   "google",
+   "brave",
+   "bing",
+   "qwant",
+   "mojeek"
+  ]
+ },
+ {
+  "title": "django-admin and manage.py: squashmigrations",
+  "url": "https://docs.djangoproject.com/en/6.1/ref/django-admin/#squashmigrations",
+  "snippet": "squashmigrations app_label [start_migration_name] migration_name folds the migrations of one app into fewer files. Options: --no-optimize and --squashed-name.",
+  "engines": [
+   "mojeek"
+  ]
+ },
+ {
+  "title": "How to squash django migrations - Stack Overflow",
+  "url": "https://stackoverflow.com/questions/29555082/how-to-squash-django-migrations",
+  "snippet": "Run makemigrations --squash and then keep the squashed file. The tricky part is a dependency that still points at a replaced migration, which is why you delete the old ones and renumber the replaceme…",
+  "engines": [
+   "google",
+   "duckduckgo",
+   "brave"
+  ]
+ },
+ {
+  "title": "Django migrations squash: five mistakes",
+  "url": "https://dev.to/example/django-migrations-squash-five-mistakes",
+  "snippet": "Squashing before a release, deleting the replaced files too early, and forgetting the dependency rewrite are the three that break a deploy.",
+  "engines": [
+   "devto",
+   "google"
+  ]
+ },
+ {
+  "title": "Django Migrations: A Primer",
+  "url": "https://realpython.com/django-migrations-a-primer/",
+  "snippet": "A migration is a Python file that describes one change to your database schema. Django generates them from your models, and squashmigrations is the command that folds a long history into a shorter on…",
+  "engines": [
+   "duckduckgo"
+  ]
+ },
+ {
+  "title": "Understanding Django migration squashing",
+  "url": "https://medium.com/@dev/understanding-django-migration-squashing-9f1c2",
+  "snippet": "Squashing is not just tidying. On a project with four hundred migration files, each deploy walks the whole graph, and folding it to a dozen files can save seconds of startup every time a worker boots.",
+  "engines": [
+   "google"
+  ]
+ },
+ {
+  "title": "Django migrations: what the files actually do",
+  "url": "https://blog.example.dev/django-migrations-what-the-files-do",
+  "snippet": "Each migration is a small program: operations in order, dependencies on other migrations, and an atomic flag. Squashing compiles that program into a shorter one.",
+  "engines": [
+   "brave"
+  ]
+ },
+ {
+  "title": "django-migrations-squash cheatsheet",
+  "url": "https://gist.github.com/example/8f2c1",
+  "snippet": "python manage.py squashmigrations myapp 0001 0042; then remove the replaced files and fix any dependency that named them.",
+  "engines": [
+   "github"
+  ]
+ }
+]
