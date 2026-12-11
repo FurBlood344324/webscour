@@ -14,6 +14,9 @@ use serde_json::{Map, Value};
 /// A snippet is cut at parse time, so every source yields rows of the same size.
 pub const SNIPPET: usize = 200;
 
+/// Maximum length of a verified passage extracted from a fetched page (`--verify`).
+pub const PASSAGE: usize = 360;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Row {
     pub title: String,
@@ -21,6 +24,7 @@ pub struct Row {
     pub snippet: String,
     pub published: Option<String>,
     pub engines: Vec<String>,
+    pub passage: Option<String>,
 }
 
 impl Row {
@@ -32,6 +36,7 @@ impl Row {
             snippet: clip_dots(snippet, SNIPPET),
             published: None,
             engines: Vec::new(),
+            passage: None,
         }
     }
 
@@ -44,6 +49,7 @@ impl Row {
             snippet: snippet.to_string(),
             published: None,
             engines: Vec::new(),
+            passage: None,
         }
     }
 
@@ -85,6 +91,11 @@ impl Row {
         if let Some(p) = &self.published {
             if !p.is_empty() {
                 m.insert("published".into(), Value::String(p.clone()));
+            }
+        }
+        if let Some(p) = &self.passage {
+            if !p.is_empty() {
+                m.insert("passage".into(), Value::String(clip_ellipsis(p, PASSAGE)));
             }
         }
         Value::Object(m)

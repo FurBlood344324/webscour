@@ -202,6 +202,12 @@ pub fn format_row(index: usize, r: &crate::row::Row) -> String {
     if !dated.trim().is_empty() {
         out.push_str(&format!("   {}\n", dated));
     }
+    if let Some(p) = &r.passage {
+        let clipped = crate::row::clip_ellipsis(p, crate::row::PASSAGE);
+        if !clipped.is_empty() && clipped != r.snippet.trim() {
+            out.push_str(&format!("   > {}\n", clipped));
+        }
+    }
     out
 }
 

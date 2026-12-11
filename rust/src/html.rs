@@ -120,13 +120,66 @@ fn block_boundary(name: &str) -> bool {
             | "h6"
             | "li"
             | "tr"
-            | "td"
-            | "th"
             | "div"
             | "section"
             | "blockquote"
             | "pre"
     )
+}
+
+/// Elements whose class or id identifies page furniture (edit links, citations, maintenance
+/// banners, navboxes, tables of contents, coordinates, breadcrumbs) rather than article text.
+fn chrome_attr(el: ElementRef<'_>) -> bool {
+    let val = el.value();
+    if let Some(id) = val.attr("id") {
+        let low = id.to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "coordinates" | "toc" | "catlinks" | "siteSub" | "sitesub" | "jump-to-nav" | "mw-navigation"
+        ) {
+            return true;
+        }
+    }
+    if let Some(class) = val.attr("class") {
+        for tok in class.split_whitespace() {
+            let low = tok.to_ascii_lowercase();
+            if matches!(
+                low.as_str(),
+                "navbox"
+                    | "ambox"
+                    | "tmbox"
+                    | "ombox"
+                    | "cmbox"
+                    | "toc"
+                    | "mw-editsection"
+                    | "reference"
+                    | "references"
+                    | "reflist"
+                    | "infobox-caption"
+                    | "catlinks"
+                    | "printfooter"
+                    | "mw-jump-link"
+                    | "hatnote"
+                    | "shortdescription"
+                    | "noprint"
+                    | "breadcrumb"
+                    | "breadcrumbs"
+                    | "vector-header"
+                    | "vector-sidebar"
+                    | "vector-toc"
+                    | "vector-page-toolbar"
+                    | "vector-column-start"
+                    | "vector-column-end"
+                    | "vector-dropdown"
+                    | "vector-sitenotice-container"
+            ) || low.starts_with("ambox-")
+                || low.starts_with("navbox-")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The text of one element, block boundaries kept as newlines.
@@ -146,7 +199,7 @@ fn walk_text(el: ElementRef<'_>, out: &mut String) {
             continue;
         };
         let name = e.value().name();
-        if non_content(name) {
+        if non_content(name) || chrome_attr(e) {
             continue;
         }
         let block = block_boundary(name);
